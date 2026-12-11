@@ -22,7 +22,7 @@ from jobradar_db.store import save_jobs
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Search jobs with job-radar and save them in PostgreSQL.")
     ap.add_argument("--config", default="config.yaml", help="job-radar config.yaml (filters, sources)")
-    ap.add_argument("--profile", default="profile.yaml", help="job-radar profile.yaml (your skills)")
+    ap.add_argument("--profile", default="profile.yaml", help="job-radar profile.yaml (skills)")
     ap.add_argument("--database-url", default=database_url(), help="default: $DATABASE_URL or the local Docker one")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
 
     with psycopg.connect(args.database_url) as conn:
         res = save_jobs(conn, jobs, {j.key for j in passed}, cfg["fx_to_usd"])
-    print(f"Found {len(jobs)} jobs ({len(passed)} pass your filters): "
+    print(f"Found {len(jobs)} jobs ({len(passed)} pass the filters): "
           f"{res.new} new, {res.updated} already in the database.")
     return 0
 

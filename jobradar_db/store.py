@@ -80,7 +80,7 @@ def save_jobs(conn, jobs: Iterable[Job], passed_keys: set[str] | None = None,
               fx_to_usd: dict[str, float] | None = None) -> SaveResult:
     """Saves every job and its skills in one transaction. Running it twice adds no duplicates.
 
-    passed_keys: keys of the jobs that passed your config.yaml filters (pipeline.matches).
+    passed_keys: keys of the jobs that passed the config.yaml filters (pipeline.matches).
     """
     passed_keys = passed_keys or set()
     result = SaveResult()
@@ -94,7 +94,7 @@ def save_jobs(conn, jobs: Iterable[Job], passed_keys: set[str] | None = None,
             else:
                 result.updated += 1
 
-            # The skills of a job can change (e.g. you learned one): replace them.
+            # The skills of a job can change (e.g. a skill was added to the profile): replace them.
             cur.execute("DELETE FROM job_skills WHERE job_id = %s", (job_id,))
             names = dict.fromkeys(s for s in [*job.matched_skills, *job.missing_skills] if s)  # unique, in order
             for name in names:

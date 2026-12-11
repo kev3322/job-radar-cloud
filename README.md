@@ -1,7 +1,7 @@
 # job-radar-cloud
 
 Stores the jobs found by [job-radar](https://github.com/kev3322/job-radar) in **PostgreSQL** and answers
-questions about the job market with **SQL**: which skills are asked for most, which ones I am missing,
+questions about the job market with **SQL**: which skills are asked for most, which ones the profile is missing,
 salaries by work mode, and which skills are growing week over week.
 
 It also serves them through a read-only **REST API** built with **FastAPI**, documented with OpenAPI.
@@ -31,7 +31,7 @@ Start the API, then open http://127.0.0.1:8010/docs to try every endpoint from t
 uvicorn jobradar_db.api:app --port 8010 --no-server-header --reload
 ```
 
-`config.yaml` and `profile.yaml` are job-radar's own files: use the examples here or point to yours with
+`config.yaml` and `profile.yaml` are job-radar's own files: use the examples here or point to other ones with
 `--config` and `--profile`. Running `save_jobs.py` again never duplicates jobs: it updates them.
 
 ## Data model
@@ -40,7 +40,7 @@ uvicorn jobradar_db.api:app --port 8010 --no-server-header --reload
 |---|---|
 | `jobs` | one row per posting (`job_key` = `source:id`, unique), salary in USD/month, score, `passed_filters`, first/last seen |
 | `skills` | each skill name once |
-| `job_skills` | which skills each job asks for and whether my profile has them (`has_it`) |
+| `job_skills` | which skills each job asks for and whether the profile has them (`has_it`) |
 
 ## Queries
 
@@ -49,7 +49,7 @@ uvicorn jobradar_db.api:app --port 8010 --no-server-header --reload
 | `01_top_skills.sql` | Most requested skills | JOIN, GROUP BY |
 | `02_jobs_by_country.sql` | Jobs per country | arrays, `unnest`, LATERAL |
 | `03_salary_by_modality.sql` | Salary by work mode | NULLs, `COALESCE`, `FILTER` |
-| `04_skills_to_learn.sql` | Skills I miss most | CTE, `RANK()` window |
+| `04_skills_to_learn.sql` | Skills missing most often | CTE, `RANK()` window |
 | `05_trending_skills.sql` | Skills growing week over week | `date_trunc`, `LAG()` window |
 
 ## API
@@ -60,7 +60,7 @@ uvicorn jobradar_db.api:app --port 8010 --no-server-header --reload
 | `GET /jobs` | Jobs, best score first. Filters: `min_score`, `modality`, `country`, `skill`, `passed_only`; pages with `limit` (max 100) and `offset` |
 | `GET /jobs/{id}` | One job with its matched and missing skills (404 if it does not exist) |
 | `GET /skills/top` | Most requested skills |
-| `GET /skills/missing` | Skills I lack most often in the jobs that pass my filters |
+| `GET /skills/missing` | Skills the profile lacks most often in the jobs that pass the filters |
 
 Example: `GET /jobs?skill=aws&country=chile&min_score=50`
 
@@ -76,12 +76,11 @@ database constraint.
 
 ## Tests
 
-`pytest` creates a throwaway schema per test, so tests never touch your saved data. They check that saving
+`pytest` creates a throwaway schema per test, so tests never touch the saved data. They check that saving
 twice does not duplicate, skills are shared and replaced correctly, salaries are converted to USD, every
 query runs, every API endpoint and filter works, and the security fixes hold (`tests/test_security.py`).
 CI runs them on every push with GitHub Actions and a PostgreSQL service.
 
 ## Next steps
 
-Full Docker Compose → CI/CD with GitHub Actions → cloud deploy → split into services
-with a message queue.
+Full Docker Compose → cloud deploy (CD) → split into services with a message queue.

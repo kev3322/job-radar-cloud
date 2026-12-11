@@ -152,7 +152,7 @@ def list_jobs(
                                 description="e.g. Peru (not case-sensitive)"),
     skill: str | None = Query(None, max_length=80, pattern=TEXT_PATTERN,
                               description="Jobs that ask for this skill, e.g. AWS"),
-    passed_only: bool = Query(False, description="Only jobs that pass your config.yaml filters"),
+    passed_only: bool = Query(False, description="Only jobs that pass the config.yaml filters"),
     limit: int = Query(20, ge=1, le=MAX_PAGE),
     offset: int = Query(0, ge=0, le=MAX_OFFSET),
     conn: psycopg.Connection = Depends(get_conn),
@@ -175,7 +175,7 @@ def get_job(job_id: int = Path(ge=1, le=MAX_ID), conn: psycopg.Connection = Depe
 
 @app.get("/skills/top", response_model=list[SkillCount], tags=["skills"])
 def top_skills(
-    passed_only: bool = Query(False, description="Count only jobs that pass your filters"),
+    passed_only: bool = Query(False, description="Count only jobs that pass the filters"),
     limit: int = Query(15, ge=1, le=MAX_PAGE),
     conn: psycopg.Connection = Depends(get_conn),
 ) -> list[dict]:
@@ -188,5 +188,5 @@ def missing_skills(
     limit: int = Query(15, ge=1, le=MAX_PAGE),
     conn: psycopg.Connection = Depends(get_conn),
 ) -> list[dict]:
-    """Skills you lack most often, in the jobs that pass your filters: what to learn next."""
+    """Skills the profile lacks most often, in the jobs that pass the filters: what to learn next."""
     return fetch_all(conn, MISSING_SKILLS, {"limit": limit})

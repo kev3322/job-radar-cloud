@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     salary_usd_month_min NUMERIC(12, 2),
     salary_usd_month_max NUMERIC(12, 2),
     score                SMALLINT    NOT NULL DEFAULT 0 CHECK (score BETWEEN 0 AND 100),
-    passed_filters       BOOLEAN     NOT NULL DEFAULT FALSE,  -- passed your config.yaml filters
+    passed_filters       BOOLEAN     NOT NULL DEFAULT FALSE,  -- passed the config.yaml filters
     posted_at            TIMESTAMPTZ,
     first_seen_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_seen_at         TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -29,11 +29,11 @@ CREATE TABLE IF NOT EXISTS skills (
     name TEXT NOT NULL UNIQUE
 );
 
--- Which skills each job asks for, and whether your profile has them.
+-- Which skills each job asks for, and whether the profile has them.
 CREATE TABLE IF NOT EXISTS job_skills (
     job_id   BIGINT  NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
     skill_id INTEGER NOT NULL REFERENCES skills (id),
-    has_it   BOOLEAN NOT NULL,  -- TRUE = in your profile, FALSE = you are missing it
+    has_it   BOOLEAN NOT NULL,  -- TRUE = in the profile, FALSE = missing from it
     PRIMARY KEY (job_id, skill_id)
 );
 

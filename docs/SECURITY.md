@@ -1,6 +1,6 @@
 # Security assessment: job-radar-cloud API
 
-Self-assessment of my own API against the **OWASP API Security Top 10 (2023)**.
+Security assessment of this project's API against the **OWASP API Security Top 10 (2023)**.
 
 - **Target:** `jobradar_db/api.py` v0.2.0 (FastAPI + PostgreSQL), run locally on `127.0.0.1:8010`
 - **Date:** 2026-12-11
@@ -76,7 +76,7 @@ BOLA means "user A can read or change user B's object by changing an id". This A
 private objects**: every job is equally visible to anyone who can reach it, so changing `/jobs/1` to
 `/jobs/2` is not a vulnerability. Sequential ids are fine here.
 
-It becomes relevant as soon as the API stores something per person (for example, my notes and application
+It becomes relevant as soon as the API stores something per person (for example, notes and application
 status for each job). That feature will come with authentication and BOLA tests: user A must get `404` for
 user B's objects, on every method.
 
