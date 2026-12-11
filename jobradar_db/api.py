@@ -1,25 +1,40 @@
 """Read-only REST API over the jobs saved by save_jobs.py.
 
-    uvicorn jobradar_db.api:app --reload
-    then open http://127.0.0.1:8000/docs
+    uvicorn jobradar_db.api:app --port 8010 --no-server-header
+    then open http://127.0.0.1:8010/docs
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Iterator, Literal
+from typing import Literal
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
 
 from jobradar_db import database_url
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """A pool of open connections, reused by every request (green code: no new connection per request)."""
+    app.state.pool = ConnectionPool(database_url(), min_size=1, max_size=10, open=True)
+    try:
+        yield
+    finally:
+        app.state.pool.close()
+
+
 app = FastAPI(
     title="job-radar-cloud API",
-    version="0.3.0",
+    version="0.4.0",
     description="Jobs collected by job-radar, stored in PostgreSQL. Read-only.",
+    lifespan=lifespan,
 )
 
 # ---------- Input limits (OWASP API4: unrestricted resource consumption) ----------
@@ -65,10 +80,10 @@ class SkillCount(BaseModel):
     jobs: int
 
 
-# ---------- Database connection: one per request ----------
+# ---------- Database connection: borrowed from the pool for one request ----------
 
-def get_conn() -> Iterator[psycopg.Connection]:
-    with psycopg.connect(database_url()) as conn:
+def get_conn(request: Request) -> Iterator[psycopg.Connection]:
+    with request.app.state.pool.connection() as conn:
         yield conn
 
 
@@ -76,16 +91,28 @@ def get_conn() -> Iterator[psycopg.Connection]:
 # Every value from the user goes in as a %(parameter)s, never pasted into the text:
 # that is what prevents SQL injection.
 
+# Green code: first pick the jobs of the page (only the jobs table), then collect the skills of
+# those jobs alone. Aggregating skills for every job and cutting the page afterwards does work
+# proportional to the whole table on every request.
 JOB_SELECT = """
-SELECT j.id, j.title, j.company, j.url, j.modality, j.countries, j.score, j.passed_filters,
-       j.salary_usd_month_min, j.salary_usd_month_max, j.first_seen_at,
-       COALESCE(array_agg(s.name ORDER BY s.name) FILTER (WHERE js.has_it), '{{}}')     AS matched_skills,
-       COALESCE(array_agg(s.name ORDER BY s.name) FILTER (WHERE NOT js.has_it), '{{}}') AS missing_skills
-FROM jobs AS j
-LEFT JOIN job_skills AS js ON js.job_id = j.id
-LEFT JOIN skills     AS s  ON s.id = js.skill_id
-WHERE {where}
-GROUP BY j.id
+WITH page AS (
+    SELECT j.id, j.title, j.company, j.url, j.modality, j.countries, j.score, j.passed_filters,
+           j.salary_usd_month_min, j.salary_usd_month_max, j.first_seen_at
+    FROM jobs AS j
+    WHERE {where}
+    {order_limit}
+)
+SELECT p.*,
+       COALESCE(sk.matched, '{{}}') AS matched_skills,
+       COALESCE(sk.missing, '{{}}') AS missing_skills
+FROM page AS p
+LEFT JOIN LATERAL (
+    SELECT array_agg(s.name ORDER BY s.name) FILTER (WHERE js.has_it)     AS matched,
+           array_agg(s.name ORDER BY s.name) FILTER (WHERE NOT js.has_it) AS missing
+    FROM job_skills AS js
+    JOIN skills     AS s ON s.id = js.skill_id
+    WHERE js.job_id = p.id
+) AS sk ON TRUE
 """
 
 LIST_WHERE = """
@@ -99,12 +126,11 @@ AND (%(skill)s::text    IS NULL OR EXISTS (
 AND (NOT %(passed_only)s OR j.passed_filters)
 """
 
-LIST_JOBS = JOB_SELECT.format(where=LIST_WHERE) + """
-ORDER BY j.score DESC, j.first_seen_at DESC, j.id
-LIMIT %(limit)s OFFSET %(offset)s
-"""
+LIST_JOBS = JOB_SELECT.format(
+    where=LIST_WHERE, order_limit="ORDER BY j.score DESC, j.first_seen_at DESC, j.id LIMIT %(limit)s OFFSET %(offset)s",
+) + "ORDER BY p.score DESC, p.first_seen_at DESC, p.id"
 
-GET_JOB = JOB_SELECT.format(where="j.id = %(id)s")
+GET_JOB = JOB_SELECT.format(where="j.id = %(id)s", order_limit="")
 
 TOP_SKILLS = """
 SELECT s.name AS skill, COUNT(*) AS jobs
