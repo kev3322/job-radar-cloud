@@ -1,0 +1,23 @@
+# Local PostgreSQL for development: `docker compose up -d`
+# The password is only for this local database (bound to 127.0.0.1, never exposed).
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: jobradar
+      POSTGRES_PASSWORD: jobradar
+      POSTGRES_DB: jobradar
+    ports:
+      - "127.0.0.1:5433:5432"   # 5433 on your PC, so it does not clash with an installed PostgreSQL
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs once, the first time the database is created
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobradar -d jobradar"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
