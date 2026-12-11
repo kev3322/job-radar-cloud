@@ -4,7 +4,7 @@ Security assessment of this project's API against the **OWASP API Security Top 1
 
 - **Target:** `jobradar_db/api.py` v0.2.0 (FastAPI + PostgreSQL), run locally on `127.0.0.1:8010`
 - **Date:** 2026-12-11
-- **Method:** manual testing with hostile inputs (curl), schema-based fuzzing with
+- **Method:** manual testing with hostile inputs (curl), sqlmap (`--level=5 --risk=3`), schema-based fuzzing with
   [Schemathesis](https://schemathesis.io) from the OpenAPI spec, and code review. Every finding has a
   regression test in [`tests/test_security.py`](../tests/test_security.py) that runs in CI on every push.
 
@@ -35,8 +35,24 @@ schemathesis run http://127.0.0.1:8010/openapi.json --max-examples 100 --checks 
 **Dependencies:** `pip-audit` reports no known vulnerabilities, and runs in CI on every push.
 **Static analysis:** `ruff` with the bandit security rules (`S`) passes.
 
-SQL injection was tested on every text parameter with classic payloads (`' OR '1'='1`, `UNION`, stacked
-queries, `pg_sleep`): all were treated as plain text, because every value is sent as a query parameter.
+## Web attack classes
+
+Each class was either tested or ruled out with a reason. A class marked "not applicable" means the API has
+no feature it could attack today; it is re-checked whenever such a feature is added.
+
+| Attack | Result | How / why |
+|---|---|---|
+| **SQL injection** | Not vulnerable | **sqlmap 1.10 at `--level=5 --risk=3`** on all 4 endpoints: every query parameter (`min_score`, `modality`, `country`, `skill`, `passed_only`, `limit`, `offset`), the `/jobs/{id}` path and the `User-Agent`, `Referer` and `Host` headers: none injectable. Also manual payloads in `tests/test_security.py` (`' OR '1'='1`, `UNION`, stacked queries, `pg_sleep`). Every value is a bound query parameter; the only formatted SQL text is fixed by the code, never by input |
+| **NoSQL injection** | Not applicable | No NoSQL database; all data is in PostgreSQL |
+| **XSS (stored / reflected)** | Not vulnerable | Responses are `application/json` with `nosniff` and `Content-Security-Policy: default-src 'none'`, so a browser never renders them as HTML. Input is not reflected in error messages. Stored XSS through third-party links was a real finding (F4), fixed |
+| **CSRF** | Not applicable | Read-only API (`GET` only, writes return `405`), no cookies or sessions, CORS disabled |
+| **SSRF** | Not applicable | The API never fetches a URL; `save_jobs.py` calls fixed job-board APIs, not URLs chosen by a user |
+| **File upload** | Not applicable | No upload endpoint |
+| **Path traversal / LFI** | Not vulnerable | The API reads no files from user input; `/../etc/passwd`, `/.env` and similar paths return `404` (tested) |
+| **Command injection** | Not applicable | No shell or subprocess calls |
+| **Authentication / authorization (BOLA, BFLA, JWT)** | Not applicable yet | No users or private data (see below); write methods return `405` |
+| **Mass assignment** | Not applicable | No endpoint accepts a request body |
+| **Resource exhaustion** | Fixed | F1 and F5; bounded inputs and page size |
 
 ## Findings
 

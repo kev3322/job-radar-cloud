@@ -94,6 +94,14 @@ El reporte completo está en `docs/SECURITY.md`. En resumen:
   ejemplo, postulaciones), con autenticación y tests de BOLA.
 - **Cada hallazgo tiene un test** en `tests/test_security.py`; si alguien lo vuelve a romper, el CI lo
   detecta.
+- **Otras clases de ataque:** `docs/SECURITY.md` tiene una tabla con cada una (SQLi, NoSQLi, XSS, CSRF,
+  SSRF, file upload, path traversal, command injection...): si se probó, cómo y con qué resultado; si no
+  aplica, por qué (por ejemplo, no hay subida de archivos, ni cookies, ni base NoSQL). La inyección SQL se
+  probó además con **sqlmap** al nivel más agresivo:
+  ```
+  pip install sqlmap
+  sqlmap -u "http://127.0.0.1:8010/jobs?country=Peru&skill=Python&min_score=0" --batch --level=5 --risk=3
+  ```
 
 Para repetir el fuzzing (con la API iniciada):
 ```

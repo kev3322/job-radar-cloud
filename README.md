@@ -69,9 +69,9 @@ Example: `GET /jobs?skill=aws&country=chile&min_score=50`
 
 ## Security
 
-Assessed against the **OWASP API Security Top 10 (2023)** with manual testing, fuzzing (Schemathesis:
+Assessed against the **OWASP API Security Top 10 (2023)** with manual testing, sqlmap (`--level=5 --risk=3`, no injection found), fuzzing (Schemathesis:
 1,011 generated cases, 0 issues after fixes) and code review. Five findings were fixed, each with a
-regression test in CI. Full report: [docs/SECURITY.md](docs/SECURITY.md).
+regression test in CI. Full report, including which web attack classes apply and why: [docs/SECURITY.md](docs/SECURITY.md).
 
 Highlights: parameterized SQL only, validated and bounded inputs (`422`), read-only API (`405` on writes),
 hardening headers, no CORS, and links from third-party job boards limited to `http(s)` in code and with a
