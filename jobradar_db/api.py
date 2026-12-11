@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Iterator, Literal
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
 from psycopg.rows import dict_row
 from pydantic import BaseModel
 
@@ -18,9 +18,28 @@ from jobradar_db import database_url
 
 app = FastAPI(
     title="job-radar-cloud API",
-    version="0.2.0",
+    version="0.3.0",
     description="Jobs collected by job-radar, stored in PostgreSQL. Read-only.",
 )
+
+# ---------- Input limits (OWASP API4: unrestricted resource consumption) ----------
+MAX_PAGE = 100
+MAX_OFFSET = 10_000                 # deep pages are slow in SQL and nobody needs them
+MAX_ID = 2**63 - 1                  # PostgreSQL BIGINT
+TEXT_PATTERN = r"^[^\x00-\x1f\x7f]*$"  # no NUL or control characters (PostgreSQL rejects NUL -> 500)
+DOCS_PATHS = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """OWASP API8 (security misconfiguration): safe defaults on every response."""
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if request.url.path not in DOCS_PATHS:  # Swagger UI needs scripts from a CDN; the JSON API needs nothing
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+    return response
 
 
 # ---------- Response shapes (they also become the OpenAPI docs at /docs) ----------
@@ -129,11 +148,13 @@ def health(conn: psycopg.Connection = Depends(get_conn)) -> dict:
 def list_jobs(
     min_score: int = Query(0, ge=0, le=100, description="Only jobs with at least this score"),
     modality: Literal["remote", "hybrid", "onsite", "unknown"] | None = Query(None),
-    country: str | None = Query(None, max_length=80, description="e.g. Peru (not case-sensitive)"),
-    skill: str | None = Query(None, max_length=80, description="Jobs that ask for this skill, e.g. AWS"),
+    country: str | None = Query(None, max_length=80, pattern=TEXT_PATTERN,
+                                description="e.g. Peru (not case-sensitive)"),
+    skill: str | None = Query(None, max_length=80, pattern=TEXT_PATTERN,
+                              description="Jobs that ask for this skill, e.g. AWS"),
     passed_only: bool = Query(False, description="Only jobs that pass your config.yaml filters"),
-    limit: int = Query(20, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=MAX_PAGE),
+    offset: int = Query(0, ge=0, le=MAX_OFFSET),
     conn: psycopg.Connection = Depends(get_conn),
 ) -> list[dict]:
     """Jobs, best score first. Filters can be combined."""
@@ -145,7 +166,7 @@ def list_jobs(
 
 @app.get("/jobs/{job_id}", response_model=JobOut, tags=["jobs"],
          responses={404: {"description": "No job with that id"}})
-def get_job(job_id: int, conn: psycopg.Connection = Depends(get_conn)) -> dict:
+def get_job(job_id: int = Path(ge=1, le=MAX_ID), conn: psycopg.Connection = Depends(get_conn)) -> dict:
     rows = fetch_all(conn, GET_JOB, {"id": job_id})
     if not rows:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -155,7 +176,7 @@ def get_job(job_id: int, conn: psycopg.Connection = Depends(get_conn)) -> dict:
 @app.get("/skills/top", response_model=list[SkillCount], tags=["skills"])
 def top_skills(
     passed_only: bool = Query(False, description="Count only jobs that pass your filters"),
-    limit: int = Query(15, ge=1, le=100),
+    limit: int = Query(15, ge=1, le=MAX_PAGE),
     conn: psycopg.Connection = Depends(get_conn),
 ) -> list[dict]:
     """Skills asked for most often."""
@@ -164,7 +185,7 @@ def top_skills(
 
 @app.get("/skills/missing", response_model=list[SkillCount], tags=["skills"])
 def missing_skills(
-    limit: int = Query(15, ge=1, le=100),
+    limit: int = Query(15, ge=1, le=MAX_PAGE),
     conn: psycopg.Connection = Depends(get_conn),
 ) -> list[dict]:
     """Skills you lack most often, in the jobs that pass your filters: what to learn next."""
