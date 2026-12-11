@@ -29,7 +29,13 @@ def main(argv: list[str] | None = None) -> int:
     sql = Path(argv[0]).read_text(encoding="utf-8")
     with psycopg.connect(database_url()) as conn, conn.cursor() as cur:
         cur.execute(sql)
-        print(as_table([c.name for c in cur.description], cur.fetchall()))
+        while True:  # a file can hold several statements: show each one's result
+            if cur.description:
+                print(as_table([c.name for c in cur.description], cur.fetchall()))
+            else:
+                print(f"{cur.statusmessage}")
+            if not cur.nextset():
+                break
     return 0
 
 
