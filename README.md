@@ -16,13 +16,16 @@ job-radar (sources, scoring, filters)  ──►  save_jobs.py  ──►  Postg
 Requirements: Python 3.10+, Docker Desktop.
 
 ```bash
-docker compose up -d                 # PostgreSQL on localhost:5433, tables created on first start
+docker compose up -d                 # PostgreSQL on 127.0.0.1:5433, tables created on first start
 python -m venv .venv
 .venv\Scripts\activate               # Windows  (macOS/Linux: source .venv/bin/activate)
-pip install -r requirements.txt
+pip install -r requirements-dev.txt  # app + test and quality tools
 python save_jobs.py                  # search jobs and save them (uses config.yaml + profile.yaml)
 python run_query.py queries/01_top_skills.sql
 pytest                               # tests run against the Docker database
+ruff check .                         # linter
+pytest --cov                         # coverage (fails below 95 %)
+pip-audit                            # known vulnerabilities in dependencies
 ```
 
 Start the API, then open http://127.0.0.1:8010/docs to try every endpoint from the browser:
@@ -74,12 +77,25 @@ Highlights: parameterized SQL only, validated and bounded inputs (`422`), read-o
 hardening headers, no CORS, and links from third-party job boards limited to `http(s)` in code and with a
 database constraint.
 
-## Tests
+## Tests and quality
 
 `pytest` creates a throwaway schema per test, so tests never touch the saved data. They check that saving
 twice does not duplicate, skills are shared and replaced correctly, salaries are converted to USD, every
 query runs, every API endpoint and filter works, and the security fixes hold (`tests/test_security.py`).
-CI runs them on every push with GitHub Actions and a PostgreSQL service.
+CI runs on every push (GitHub Actions, with a PostgreSQL service): `ruff` lint, tests with **100 % coverage**
+(the build fails below 95 %) and `pip-audit`.
+
+## Performance (green code)
+
+Measured on 1,541 real jobs, 400 requests with 10 in parallel (`scripts/load_test.py`):
+
+| Change | Before | After |
+|---|---|---|
+| `127.0.0.1` instead of `localhost` (Windows tried IPv6 first) | ~2 s per DB connection | 0.02 s per request; test suite 126 s → 2 s |
+| Connection pool instead of one connection per request | ~393 req/s, median 21 ms | ~750 req/s, median 10 ms |
+| `/jobs`: pick the page first, then its skills (`EXPLAIN ANALYZE`) | 6.0 ms | 0.84 ms |
+| CI: pip cache, a newer push cancels the run in progress, 10 min timeout | every run to the end | outdated runs stop |
+
 
 ## Next steps
 

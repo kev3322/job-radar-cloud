@@ -32,6 +32,9 @@ uvicorn jobradar_db.api:app --port 8010 --no-server-header
 schemathesis run http://127.0.0.1:8010/openapi.json --max-examples 100 --checks all
 ```
 
+**Dependencies:** `pip-audit` reports no known vulnerabilities, and runs in CI on every push.
+**Static analysis:** `ruff` with the bandit security rules (`S`) passes.
+
 SQL injection was tested on every text parameter with classic payloads (`' OR '1'='1`, `UNION`, stacked
 queries, `pg_sleep`): all were treated as plain text, because every value is sent as a query parameter.
 
@@ -85,7 +88,7 @@ user B's objects, on every method.
 | # | Risk | Plan |
 |---|---|---|
 | R1 | No authentication (API2) | API key or JWT before exposing it; keep `/health` public |
-| R2 | No rate limiting; one new DB connection per request (API4) | Rate limit at the gateway or with middleware; connection pool |
+| R2 | No rate limiting (API4) | Rate limit at the gateway or with middleware (a connection pool is already in place) |
 | R3 | `server: uvicorn` banner (API8) | Documented run command uses `--no-server-header`; enforce it in the container |
 | R4 | `/docs` public | Disable or protect in production |
 | R5 | Local database password `jobradar` | Only for local Docker; use a secret manager in the cloud |

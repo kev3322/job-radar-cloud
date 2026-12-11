@@ -101,6 +101,41 @@ pip install schemathesis
 schemathesis run http://127.0.0.1:8010/openapi.json --max-examples 100 --checks all
 ```
 
+## Calidad (QA)
+
+Al cerrar cada paso se ejecutan estas revisiones. El CI las repite en cada `git push`:
+
+| Revisión | Comando | Qué mira |
+|---|---|---|
+| Linter | `ruff check .` | Errores probables, imports, estilo y reglas de seguridad (bandit) |
+| Cobertura | `pytest --cov` | Qué porcentaje del código ejecutan los tests. Hoy: 100 %. Si baja de 95 %, el CI falla |
+| Librerías | `pip-audit` | Si alguna dependencia tiene vulnerabilidades conocidas (CVE) |
+
+Las herramientas se instalan con `pip install -r requirements-dev.txt`. `requirements.txt` solo tiene lo
+necesario para ejecutar la aplicación.
+
+## Green code
+
+Green code = que el programa no gaste de más (CPU, memoria, red, tiempo de CI). Sin mediciones es solo
+una opinión, por eso cada cambio se midió antes y después:
+
+1. **`127.0.0.1` en vez de `localhost`:** en Windows, `localhost` probaba IPv6 primero y cada conexión
+   esperaba ~2 s. Los tests bajaron de 126 s a 2 s, y cada `git push` gasta mucho menos tiempo de CI.
+2. **Pool de conexiones** (`psycopg_pool`): antes cada petición abría y cerraba una conexión a la base;
+   ahora se reutilizan conexiones ya abiertas. De ~393 a ~750 peticiones por segundo.
+3. **`/jobs` elige primero la página:** antes se juntaban las habilidades de **todas** las ofertas y recién
+   después se tomaban 20. Ahora se eligen las 20 y se buscan solo sus habilidades. `EXPLAIN ANALYZE`:
+   de 6,0 ms a 0,84 ms, y la diferencia crece con la cantidad de ofertas.
+4. **CI:** caché de pip, una ejecución nueva cancela la anterior de la misma rama, y límite de 10 minutos.
+
+Para medir:
+```
+python scripts/load_test.py http://127.0.0.1:8010 --requests 400 --workers 10
+```
+Y para ver el plan de una consulta en PostgreSQL: anteponer `EXPLAIN ANALYZE` (por ejemplo, en
+`queries/01_top_skills.sql`) y ejecutarla con `run_query.py`. "Seq Scan" = recorre toda la tabla;
+"Index Scan" = usa un índice. Con pocas filas, PostgreSQL a veces prefiere el Seq Scan, y es correcto.
+
 ## Si algo falla
 - "PostgreSQL not available" en los tests: Docker Desktop no está abierto o falta `docker compose up -d`.
 - Para empezar con la base vacía: `docker compose down -v` (borra los datos guardados) y luego
