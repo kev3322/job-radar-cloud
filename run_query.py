@@ -16,7 +16,7 @@ from jobradar_db import database_url
 def as_table(columns: list[str], rows: list[tuple]) -> str:
     cells = [columns] + [["" if v is None else str(v) for v in r] for r in rows]
     widths = [max(len(row[i]) for row in cells) for i in range(len(columns))]
-    line = lambda row: " | ".join(v.ljust(w) for v, w in zip(row, widths))  # noqa: E731
+    line = lambda row: " | ".join(v.ljust(w) for v, w in zip(row, widths, strict=True))  # noqa: E731
     out = [line(cells[0]), "-+-".join("-" * w for w in widths)] + [line(r) for r in cells[1:]]
     return "\n".join(out) + f"\n({len(rows)} rows)"
 

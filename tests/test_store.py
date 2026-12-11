@@ -2,23 +2,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from job_radar.models import Job
+from psycopg import sql
 
+from factories import make_job
 from jobradar_db.store import save_jobs
 
 QUERIES = sorted((Path(__file__).resolve().parent.parent / "queries").glob("*.sql"))
 
 
-def make_job(id_="1", **kw) -> Job:
-    base = dict(source="getonbrd", id=id_, title="Backend Developer", company="Acme",
-                url=f"https://example.com/{id_}", countries=["Peru"], modality="remote",
-                score=70, matched_skills=["Python", "SQL"], missing_skills=["AWS"])
-    base.update(kw)
-    return Job(**base)
-
-
 def count(conn, table: str) -> int:
-    return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    return conn.execute(sql.SQL("SELECT COUNT(*) FROM {}").format(sql.Identifier(table))).fetchone()[0]
 
 
 def test_saves_a_job_with_its_skills(conn):

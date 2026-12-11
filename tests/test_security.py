@@ -5,9 +5,8 @@ from __future__ import annotations
 import pytest
 from job_radar.models import Job
 
+from factories import make_job
 from jobradar_db.store import safe_url, save_jobs
-from test_api import client  # noqa: F401  (fixture)
-from test_store import make_job
 
 PUBLIC_JOB_FIELDS = {
     "id", "title", "company", "url", "modality", "countries", "score", "passed_filters",

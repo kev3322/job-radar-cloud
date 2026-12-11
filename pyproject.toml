@@ -7,3 +7,29 @@ requires-python = ">=3.10"
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["jobradar_db", "save_jobs", "run_query"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+fail_under = 95
+exclude_also = ['if __name__ == "__main__":']
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+# E/W style, F errors, B bugbear, UP modern syntax, I imports, S security (bandit), SIM simplify, RUF ruff
+select = ["E", "W", "F", "B", "UP", "I", "S", "SIM", "RUF"]
+ignore = ["B008"]  # FastAPI's Depends()/Query() in defaults is the intended pattern
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]  # assert is how pytest checks things
+
+[tool.ruff.lint.isort]
+known-first-party = ["jobradar_db", "factories"]

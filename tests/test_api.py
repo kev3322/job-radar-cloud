@@ -1,27 +1,6 @@
 from __future__ import annotations
 
 import pytest
-from fastapi.testclient import TestClient
-
-from jobradar_db.api import app, get_conn
-from jobradar_db.store import save_jobs
-from test_store import make_job
-
-
-@pytest.fixture
-def client(conn):
-    """The API, talking to this test's throwaway schema instead of the real data."""
-    save_jobs(conn, [
-        make_job("1", title="Python Backend", score=90, countries=["Peru"], modality="remote",
-                 matched_skills=["Python"], missing_skills=["AWS"]),
-        make_job("2", title="Java Dev", score=50, countries=["Chile"], modality="hybrid",
-                 matched_skills=["Java"], missing_skills=["AWS", "Kafka"]),
-        make_job("3", title="QA Tester", score=20, countries=["Peru", "Chile"], modality="onsite",
-                 matched_skills=["Postman"], missing_skills=[]),
-    ], passed_keys={"getonbrd:1", "getonbrd:2"})
-    app.dependency_overrides[get_conn] = lambda: conn
-    yield TestClient(app)
-    app.dependency_overrides.clear()
 
 
 def titles(resp) -> list[str]:
