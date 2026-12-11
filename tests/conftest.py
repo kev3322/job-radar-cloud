@@ -1,10 +1,12 @@
 """Each test gets its own empty schema in the local database, dropped afterwards.
 
-Needs PostgreSQL running (`docker compose up -d`); otherwise the database tests are skipped.
+Needs PostgreSQL running (`docker compose up -d`); otherwise the database tests are skipped,
+unless REQUIRE_DB is set (as in CI), where they fail.
 """
 
 from __future__ import annotations
 
+import os
 import uuid
 from pathlib import Path
 
@@ -22,6 +24,8 @@ def conn():
     try:
         c = psycopg.connect(database_url(), connect_timeout=3, autocommit=True)
     except psycopg.OperationalError as e:
+        if os.environ.get("REQUIRE_DB"):  # set in CI: a green run must mean the tests really ran
+            raise
         pytest.skip(f"PostgreSQL not available ({e.__class__.__name__}): run `docker compose up -d`")
     schema = f"test_{uuid.uuid4().hex[:12]}"
     c.execute(f"CREATE SCHEMA {schema}")
