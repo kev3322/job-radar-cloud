@@ -4,10 +4,11 @@ Stores the jobs found by [job-radar](https://github.com/kev3322/job-radar) in **
 questions about the job market with **SQL**: which skills are asked for most, which ones I am missing,
 salaries by work mode, and which skills are growing week over week.
 
-Step 1 of evolving job-radar from a local tool into a cloud service.
+It also serves them through a read-only **REST API** built with **FastAPI**, documented with OpenAPI.
 
 ```
 job-radar (sources, scoring, filters)  ──►  save_jobs.py  ──►  PostgreSQL  ──►  queries/*.sql
+                                                                   └──────►  FastAPI  ──►  /jobs, /skills
 ```
 
 ## Run it
@@ -22,6 +23,12 @@ pip install -r requirements.txt
 python save_jobs.py                  # search jobs and save them (uses config.yaml + profile.yaml)
 python run_query.py queries/01_top_skills.sql
 pytest                               # tests run against the Docker database
+```
+
+Start the API, then open http://127.0.0.1:8010/docs to try every endpoint from the browser:
+
+```bash
+uvicorn jobradar_db.api:app --port 8010 --reload
 ```
 
 `config.yaml` and `profile.yaml` are job-radar's own files: use the examples here or point to yours with
@@ -45,13 +52,29 @@ pytest                               # tests run against the Docker database
 | `04_skills_to_learn.sql` | Skills I miss most | CTE, `RANK()` window |
 | `05_trending_skills.sql` | Skills growing week over week | `date_trunc`, `LAG()` window |
 
+## API
+
+| Endpoint | What it returns |
+|---|---|
+| `GET /health` | API and database are up |
+| `GET /jobs` | Jobs, best score first. Filters: `min_score`, `modality`, `country`, `skill`, `passed_only`; pages with `limit` (max 100) and `offset` |
+| `GET /jobs/{id}` | One job with its matched and missing skills (404 if it does not exist) |
+| `GET /skills/top` | Most requested skills |
+| `GET /skills/missing` | Skills I lack most often in the jobs that pass my filters |
+
+Example: `GET /jobs?skill=aws&country=chile&min_score=50`
+
+Security: every user value is sent as a query parameter (no SQL built from strings), inputs are validated
+(invalid values get `422`), page size is capped, and the API is read-only.
+
 ## Tests
 
 `pytest` creates a throwaway schema per test, so tests never touch your saved data. They check that saving
-twice does not duplicate, skills are shared and replaced correctly, salaries are converted to USD, and every
-query runs.
+twice does not duplicate, skills are shared and replaced correctly, salaries are converted to USD, every
+query runs, and every API endpoint and filter works, including input validation and an SQL injection attempt.
+CI runs them on every push with GitHub Actions and a PostgreSQL service.
 
 ## Next steps
 
-API with FastAPI → full Docker Compose → CI/CD with GitHub Actions → cloud deploy → split into services
+Full Docker Compose → CI/CD with GitHub Actions → cloud deploy → split into services
 with a message queue.
