@@ -62,7 +62,7 @@ def job_row(job: Job, passed: bool, fx_to_usd: dict[str, float] | None) -> dict:
         "salary_min": round(lo, 2) if lo is not None else None,
         "salary_max": round(hi, 2) if hi is not None else None,
         "score": max(0, min(100, int(job.score))),
-        "passed": passed,
+        "passed": not passed,
         "posted_at": job.posted_at,
     }
 
