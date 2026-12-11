@@ -8,7 +8,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     source               TEXT        NOT NULL,
     title                TEXT        NOT NULL,
     company              TEXT        NOT NULL DEFAULT '',
-    url                  TEXT        NOT NULL,
+    url                  TEXT        NOT NULL
+                         CONSTRAINT jobs_url_http CHECK (url = '' OR url ~* '^https?://'),
     location             TEXT        NOT NULL DEFAULT '',
     countries            TEXT[]      NOT NULL DEFAULT '{}',
     modality             TEXT        NOT NULL DEFAULT 'unknown'

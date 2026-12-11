@@ -41,6 +41,15 @@ RETURNING id
 MODALITIES = {"remote", "hybrid", "onsite"}
 
 
+def safe_url(url: str | None) -> str:
+    """Only http(s) links from job boards (OWASP API10: unsafe consumption of APIs).
+
+    A board could send "javascript:..." or "data:..."; any page that shows the link would then run it (XSS).
+    """
+    url = (url or "").strip()
+    return url if url.lower().startswith(("https://", "http://")) else ""
+
+
 @dataclass
 class SaveResult:
     new: int = 0
@@ -55,7 +64,7 @@ def job_row(job: Job, passed: bool, fx_to_usd: dict[str, float] | None) -> dict:
         "source": job.source,
         "title": job.title,
         "company": job.company or "",
-        "url": job.url,
+        "url": safe_url(job.url),
         "location": job.location or "",
         "countries": list(job.countries),
         "modality": job.modality if job.modality in MODALITIES else "unknown",
