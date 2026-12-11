@@ -48,7 +48,7 @@ Es lo mismo que probabas con Postman en Aped Group, pero ahora la API es **tuya*
 
 Para prenderla (con la base de datos ya prendida):
 ```
-uvicorn jobradar_db.api:app --port 8010 --reload
+uvicorn jobradar_db.api:app --port 8010 --no-server-header --reload
 ```
 - `uvicorn` es el "servidor": el programa que escucha las peticiones y se las pasa a tu código.
 - `--port 8010`: en tu PC el 8000 ya lo usan otros programas.
@@ -73,6 +73,34 @@ Prueba estas en el navegador:
   prueba (`dependency_overrides`).
 - Seguridad (tu fuerte): los valores del usuario van como `%(parámetro)s`, nunca pegados al SQL, así que una
   inyección SQL se trata como texto. Hay un test que lo intenta (`test_sql_injection_is_treated_as_text`).
+
+## Seguridad: OWASP API Top 10
+
+El reporte completo (en inglés, para tu portafolio) está en `docs/SECURITY.md`. En simple:
+
+- **Qué se hizo:** atacar tu propia API como lo haría un pentester. A mano con `curl`, con un *fuzzer*
+  (Schemathesis: lee tu `/openapi.json` y genera solo cientos de peticiones raras) y revisando el código.
+- **Qué se encontró y arregló:**
+  1. `offset` gigante → la API se caía (500). Ahora responde 422.
+  2. Byte nulo (`%00`) en `country` o `skill` → 500. Ahora responde 422.
+  3. Faltaban cabeceras de seguridad (`nosniff`, `no-store`, CSP). Ahora van en cada respuesta.
+  4. Los links vienen de bolsas de empleo (terceros): uno con `javascript:` sería un XSS guardado.
+     Ahora solo se aceptan `http(s)`, en el código **y** en la base de datos (`CHECK`). A esto se le llama
+     "defensa en profundidad": dos capas, por si una falla.
+  5. Cada conexión a la base tardaba ~2 s en Windows (`localhost` probaba IPv6 primero). Con varias
+     peticiones a la vez, la API se trababa. Ahora usa `127.0.0.1`: de 2 s a 0,02 s.
+- **¿Y BOLA / IDOR?** BOLA es "el usuario A ve o cambia algo del usuario B cambiando un id". Tu API todavía
+  no tiene usuarios ni datos privados: todas las ofertas son visibles para todos, así que cambiar
+  `/jobs/1` por `/jobs/2` no es una falla. Es honesto decirlo así en una entrevista. Se vuelve real cuando
+  agreguemos datos tuyos (por ejemplo, "a cuáles postulé"), con login y tests de BOLA.
+- **Cada hallazgo tiene su test** en `tests/test_security.py`, así que si alguien lo vuelve a romper, el
+  robot de CI lo atrapa.
+
+Para repetir el fuzzing (con la API prendida):
+```
+pip install schemathesis
+schemathesis run http://127.0.0.1:8010/openapi.json --max-examples 100 --checks all
+```
 
 ## Si algo falla
 - "PostgreSQL not available" en los tests: Docker Desktop no está abierto o falta `docker compose up -d`.

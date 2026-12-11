@@ -28,7 +28,7 @@ pytest                               # tests run against the Docker database
 Start the API, then open http://127.0.0.1:8010/docs to try every endpoint from the browser:
 
 ```bash
-uvicorn jobradar_db.api:app --port 8010 --reload
+uvicorn jobradar_db.api:app --port 8010 --no-server-header --reload
 ```
 
 `config.yaml` and `profile.yaml` are job-radar's own files: use the examples here or point to yours with
@@ -64,14 +64,21 @@ uvicorn jobradar_db.api:app --port 8010 --reload
 
 Example: `GET /jobs?skill=aws&country=chile&min_score=50`
 
-Security: every user value is sent as a query parameter (no SQL built from strings), inputs are validated
-(invalid values get `422`), page size is capped, and the API is read-only.
+## Security
+
+Assessed against the **OWASP API Security Top 10 (2023)** with manual testing, fuzzing (Schemathesis:
+1,011 generated cases, 0 issues after fixes) and code review. Five findings were fixed, each with a
+regression test in CI. Full report: [docs/SECURITY.md](docs/SECURITY.md).
+
+Highlights: parameterized SQL only, validated and bounded inputs (`422`), read-only API (`405` on writes),
+hardening headers, no CORS, and links from third-party job boards limited to `http(s)` in code and with a
+database constraint.
 
 ## Tests
 
 `pytest` creates a throwaway schema per test, so tests never touch your saved data. They check that saving
 twice does not duplicate, skills are shared and replaced correctly, salaries are converted to USD, every
-query runs, and every API endpoint and filter works, including input validation and an SQL injection attempt.
+query runs, every API endpoint and filter works, and the security fixes hold (`tests/test_security.py`).
 CI runs them on every push with GitHub Actions and a PostgreSQL service.
 
 ## Next steps

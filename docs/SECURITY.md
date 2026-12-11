@@ -1,0 +1,91 @@
+# Security assessment: job-radar-cloud API
+
+Self-assessment of my own API against the **OWASP API Security Top 10 (2023)**.
+
+- **Target:** `jobradar_db/api.py` v0.2.0 (FastAPI + PostgreSQL), run locally on `127.0.0.1:8010`
+- **Date:** 2026-12-11
+- **Method:** manual testing with hostile inputs (curl), schema-based fuzzing with
+  [Schemathesis](https://schemathesis.io) from the OpenAPI spec, and code review. Every finding has a
+  regression test in [`tests/test_security.py`](../tests/test_security.py) that runs in CI on every push.
+
+## Summary
+
+| # | OWASP API risk | Result |
+|---|---|---|
+| API1 | Broken Object Level Authorization (BOLA / IDOR) | **Not applicable yet**: no users or private objects (see below) |
+| API2 | Broken Authentication | **Risk accepted locally**: no auth, bound to localhost. Required before any deploy (R1) |
+| API3 | Broken Object Property Level Authorization | Pass: responses limited to a declared model; no write endpoints (no mass assignment) |
+| API4 | Unrestricted Resource Consumption | **Findings F1 and F5, fixed**. Rate limiting pending (R2) |
+| API5 | Broken Function Level Authorization | Pass: only `GET`; other methods return `405`, no hidden admin routes |
+| API6 | Unrestricted Access to Sensitive Business Flows | Not applicable: no business flows (purchase, signup...) |
+| API7 | Server-Side Request Forgery | Not applicable: the API never fetches a URL given by the user |
+| API8 | Security Misconfiguration | **Findings F2 and F3, fixed**. Server banner hidden by the run command (R3) |
+| API9 | Improper Inventory Management | Pass: one version, every endpoint in the OpenAPI spec |
+| API10 | Unsafe Consumption of APIs | **Finding F4, fixed**: links from job boards are now validated |
+
+**Fuzzing (Schemathesis 4.35):** before the fixes, the coverage phase failed on 1 of 5 operations. After the
+fixes: **1,011 generated test cases, 0 issues** (coverage, fuzzing and 129 stateful scenarios, all checks).
+
+```bash
+pip install schemathesis
+uvicorn jobradar_db.api:app --port 8010 --no-server-header
+schemathesis run http://127.0.0.1:8010/openapi.json --max-examples 100 --checks all
+```
+
+SQL injection was tested on every text parameter with classic payloads (`' OR '1'='1`, `UNION`, stacked
+queries, `pg_sleep`): all were treated as plain text, because every value is sent as a query parameter.
+
+## Findings
+
+### F1 · Huge `offset` crashes the request (500) · Low · API4 · Fixed
+`GET /jobs?offset=99999999999999999999` returned `500 Internal Server Error`: the value is larger than
+PostgreSQL's BIGINT. Any unhandled error is a reliability and denial-of-service risk.
+**Fix:** `offset` capped at 10,000 and `job_id` to `1..2^63-1`; out-of-range values get `422`.
+**Test:** `test_oversized_requests_are_rejected`.
+
+### F2 · NUL byte in a filter crashes the request (500) · Low · API8 · Fixed
+`GET /jobs?country=%00` (also `skill`) returned `500`: PostgreSQL rejects NUL characters in text.
+**Fix:** `country` and `skill` reject NUL and control characters (regex pattern) with `422`.
+**Test:** `test_control_characters_are_rejected_not_a_500`.
+
+### F3 · Missing security headers · Info · API8 · Fixed
+Responses had no hardening headers. **Fix:** a middleware adds `X-Content-Type-Options: nosniff`,
+`Cache-Control: no-store`, `Referrer-Policy: no-referrer` and, outside `/docs`,
+`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`. CORS stays disabled.
+**Test:** `test_security_headers`, `test_no_cors_for_other_origins`.
+
+### F4 · Links from job boards stored without validation · Medium · API10 · Fixed
+`save_jobs.py` trusted the `url` sent by third-party job boards. A `javascript:` or `data:` link would be
+stored and served, and any page that renders it as a link would run it (stored XSS). All 1,541 links
+stored so far were `https`, so this was not exploited.
+**Fix (defense in depth):** `store.safe_url()` keeps only `http(s)` links, and a database `CHECK`
+constraint rejects anything else (migration `db/migrations/001_url_http_only.sql`).
+**Test:** `test_only_http_links_are_kept`, `test_malicious_link_from_a_job_board_is_not_stored`,
+`test_database_rejects_non_http_links_too`.
+
+### F5 · Every database connection waited ~2 s on Windows · Info · API4 (availability) · Fixed
+Found while fuzzing (the run was unusually slow). The default address `localhost` resolved to IPv6 `::1`
+first, where Docker does not listen, so each connection waited ~2 s before trying IPv4. With one connection
+per request, a few parallel requests were enough to tie the API up.
+**Fix:** default address `127.0.0.1`. One request went from ~2 s to **0.02 s**; the test suite from 126 s
+to 2 s.
+
+## BOLA / IDOR: why it does not apply yet
+
+BOLA means "user A can read or change user B's object by changing an id". This API has **no users and no
+private objects**: every job is equally visible to anyone who can reach it, so changing `/jobs/1` to
+`/jobs/2` is not a vulnerability. Sequential ids are fine here.
+
+It becomes relevant as soon as the API stores something per person (for example, my notes and application
+status for each job). That feature will come with authentication and BOLA tests: user A must get `404` for
+user B's objects, on every method.
+
+## Remaining risks (before deploying to the cloud)
+
+| # | Risk | Plan |
+|---|---|---|
+| R1 | No authentication (API2) | API key or JWT before exposing it; keep `/health` public |
+| R2 | No rate limiting; one new DB connection per request (API4) | Rate limit at the gateway or with middleware; connection pool |
+| R3 | `server: uvicorn` banner (API8) | Documented run command uses `--no-server-header`; enforce it in the container |
+| R4 | `/docs` public | Disable or protect in production |
+| R5 | Local database password `jobradar` | Only for local Docker; use a secret manager in the cloud |
