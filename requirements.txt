@@ -1,4 +1,8 @@
 # job-radar itself, used as a library (sources, scoring, filters)
 job-radar @ git+https://github.com/kev3322/job-radar@main
 psycopg[binary]>=3.2
+fastapi>=0.115
+uvicorn[standard]>=0.30
+# tests
 pytest>=8.0
+httpx2        # used by FastAPI's TestClient
