@@ -1,0 +1,9 @@
+[project]
+name = "job-radar-cloud"
+version = "0.1.0"
+description = "Stores the jobs found by job-radar in PostgreSQL and analyzes them with SQL."
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

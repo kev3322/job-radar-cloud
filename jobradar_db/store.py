@@ -1,0 +1,99 @@
+"""Saves job-radar jobs into PostgreSQL without duplicates."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable
+
+from job_radar.models import Job
+
+# Insert a job, or update it if its job_key already exists (an "upsert").
+# first_seen_at is kept from the first time; last_seen_at moves to now.
+# (xmax = 0) is TRUE only for a freshly inserted row: it tells new from updated.
+UPSERT_JOB = """
+INSERT INTO jobs (job_key, source, title, company, url, location, countries, modality,
+                  salary_usd_month_min, salary_usd_month_max, score, passed_filters, posted_at)
+VALUES (%(job_key)s, %(source)s, %(title)s, %(company)s, %(url)s, %(location)s, %(countries)s,
+        %(modality)s, %(salary_min)s, %(salary_max)s, %(score)s, %(passed)s, %(posted_at)s)
+ON CONFLICT (job_key) DO UPDATE SET
+    title                = EXCLUDED.title,
+    company              = EXCLUDED.company,
+    url                  = EXCLUDED.url,
+    location             = EXCLUDED.location,
+    countries            = EXCLUDED.countries,
+    modality             = EXCLUDED.modality,
+    salary_usd_month_min = EXCLUDED.salary_usd_month_min,
+    salary_usd_month_max = EXCLUDED.salary_usd_month_max,
+    score                = EXCLUDED.score,
+    passed_filters       = EXCLUDED.passed_filters,
+    posted_at            = EXCLUDED.posted_at,
+    last_seen_at         = now()
+RETURNING id, (xmax = 0) AS inserted
+"""
+
+# DO UPDATE (instead of DO NOTHING) so RETURNING gives the id even when the skill exists.
+UPSERT_SKILL = """
+INSERT INTO skills (name) VALUES (%s)
+ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+RETURNING id
+"""
+
+MODALITIES = {"remote", "hybrid", "onsite"}
+
+
+@dataclass
+class SaveResult:
+    new: int = 0
+    updated: int = 0
+
+
+def job_row(job: Job, passed: bool, fx_to_usd: dict[str, float] | None) -> dict:
+    """A Job as the values for UPSERT_JOB."""
+    lo, hi = job.monthly_salary_usd(fx_to_usd)
+    return {
+        "job_key": job.key,
+        "source": job.source,
+        "title": job.title,
+        "company": job.company or "",
+        "url": job.url,
+        "location": job.location or "",
+        "countries": list(job.countries),
+        "modality": job.modality if job.modality in MODALITIES else "unknown",
+        "salary_min": round(lo, 2) if lo is not None else None,
+        "salary_max": round(hi, 2) if hi is not None else None,
+        "score": max(0, min(100, int(job.score))),
+        "passed": passed,
+        "posted_at": job.posted_at,
+    }
+
+
+def save_jobs(conn, jobs: Iterable[Job], passed_keys: set[str] | None = None,
+              fx_to_usd: dict[str, float] | None = None) -> SaveResult:
+    """Saves every job and its skills in one transaction. Running it twice adds no duplicates.
+
+    passed_keys: keys of the jobs that passed your config.yaml filters (pipeline.matches).
+    """
+    passed_keys = passed_keys or set()
+    result = SaveResult()
+    skill_ids: dict[str, int] = {}
+    with conn.transaction(), conn.cursor() as cur:
+        for job in jobs:
+            cur.execute(UPSERT_JOB, job_row(job, job.key in passed_keys, fx_to_usd))
+            job_id, inserted = cur.fetchone()
+            if inserted:
+                result.new += 1
+            else:
+                result.updated += 1
+
+            # The skills of a job can change (e.g. you learned one): replace them.
+            cur.execute("DELETE FROM job_skills WHERE job_id = %s", (job_id,))
+            names = dict.fromkeys(s for s in [*job.matched_skills, *job.missing_skills] if s)  # unique, in order
+            for name in names:
+                if name not in skill_ids:
+                    cur.execute(UPSERT_SKILL, (name,))
+                    skill_ids[name] = cur.fetchone()[0]
+                cur.execute(
+                    "INSERT INTO job_skills (job_id, skill_id, has_it) VALUES (%s, %s, %s)",
+                    (job_id, skill_ids[name], name in job.matched_skills),
+                )
+    return result
