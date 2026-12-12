@@ -1,0 +1,7 @@
+# What the API container needs (see Dockerfile). The API only reads PostgreSQL: it does not import job-radar.
+psycopg[binary,pool]>=3.2
+fastapi>=0.115
+uvicorn>=0.30
+# The two fast parts of uvicorn[standard], without its dev-only extras (auto-reload, websockets, .env, yaml)
+httptools>=0.6
+uvloop>=0.19; sys_platform != "win32"
