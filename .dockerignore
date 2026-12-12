@@ -1,0 +1,5 @@
+# Only the files the image needs reach Docker: smaller build context, no secrets or local data inside
+*
+!requirements-api.txt
+!jobradar_db/__init__.py
+!jobradar_db/api.py
