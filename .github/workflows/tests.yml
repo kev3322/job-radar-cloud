@@ -51,3 +51,36 @@ jobs:
 
       - name: Known vulnerabilities in dependencies (pip-audit)
         run: pip-audit
+
+  # Step 3: the same "docker compose up" used locally must build, start and pass a security scan
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build and start database + API (waits until both are healthy)
+        run: docker compose up -d --build --wait
+
+      - name: Smoke test through the published port
+        run: |
+          curl -fsS http://127.0.0.1:8010/health
+          curl -fsS "http://127.0.0.1:8010/jobs?limit=1"
+          test "$(docker compose exec -T api id -u)" != "0"   # never root
+
+      - name: Image size
+        run: docker image ls job-radar-cloud-api
+
+      - name: Vulnerability and secret scan (Trivy) - fails on HIGH/CRITICAL with a published fix
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \
+            image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            job-radar-cloud-api
+
+      - name: Logs if something failed
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop
+        if: always()
+        run: docker compose down -v

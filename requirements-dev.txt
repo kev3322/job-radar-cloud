@@ -4,3 +4,4 @@ pytest-cov>=5.0     # coverage
 httpx2              # used by FastAPI's TestClient
 ruff>=0.6           # linter
 pip-audit>=2.7      # known vulnerabilities in dependencies
+pyyaml>=6.0         # reads docker-compose.yml in tests/test_container.py
