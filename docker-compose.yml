@@ -1,4 +1,5 @@
-# Local PostgreSQL for development: `docker compose up -d`
+# Database + API with one command: `docker compose up -d --build`
+# then open http://127.0.0.1:8010/docs
 # The password is only for this local database (bound to 127.0.0.1, never exposed).
 services:
   db:
@@ -18,6 +19,24 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+
+  api:
+    build: .
+    environment:
+      # Inside Docker the database is reached by its service name, "db", on its own port 5432
+      DATABASE_URL: postgresql://jobradar:jobradar@db:5432/jobradar
+    ports:
+      - "127.0.0.1:8010:8010"   # only this computer can reach the API
+    depends_on:
+      db:
+        condition: service_healthy   # start only once PostgreSQL accepts connections
+    read_only: true                  # the API never writes files; a compromised one cannot either
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]                  # no Linux privileges at all
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
 
 volumes:
   pgdata:
