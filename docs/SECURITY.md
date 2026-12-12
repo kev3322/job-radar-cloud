@@ -19,7 +19,7 @@ Security assessment of this project's API against the **OWASP API Security Top 1
 | API5 | Broken Function Level Authorization | Pass: only `GET`; other methods return `405`, no hidden admin routes |
 | API6 | Unrestricted Access to Sensitive Business Flows | Not applicable: no business flows (purchase, signup...) |
 | API7 | Server-Side Request Forgery | Not applicable: the API never fetches a URL given by the user |
-| API8 | Security Misconfiguration | **Findings F2 and F3, fixed**. Server banner hidden by the run command (R3) |
+| API8 | Security Misconfiguration | **Findings F2 and F3, fixed**. Server banner hidden in the container (R3); container hardening below |
 | API9 | Improper Inventory Management | Pass: one version, every endpoint in the OpenAPI spec |
 | API10 | Unsafe Consumption of APIs | **Finding F4, fixed**: links from job boards are now validated |
 
@@ -53,6 +53,29 @@ no feature it could attack today; it is re-checked whenever such a feature is ad
 | **Authentication / authorization (BOLA, BFLA, JWT)** | Not applicable yet | No users or private data (see below); write methods return `405` |
 | **Mass assignment** | Not applicable | No endpoint accepts a request body |
 | **Resource exhaustion** | Fixed | F1 and F5; bounded inputs and page size |
+
+## Container (Dockerfile + docker-compose.yml)
+
+Checked on the running container on 2026-12-11. Every row has a regression test in
+[`tests/test_container.py`](../tests/test_container.py), and the CI `container` job builds, starts and scans
+the image on every push.
+
+| Check | Result | How |
+|---|---|---|
+| Known vulnerabilities (OWASP A06) | **Fixed: 0 HIGH/CRITICAL with a published fix** | Trivy 0.77. First scan: 5 HIGH in Python packages (`urllib3`, `msgpack`, `setuptools` vendored inside `pip`) and 9 Debian packages with fixes (`openssl`, `libc6`, `libzstd`). Fixed by removing `pip` after installing and applying Debian security updates. 47 HIGH remain in Debian packages (`util-linux`, `ncurses`, `systemd` libraries...) with **no fix published yet**; CI uses `--ignore-unfixed` and fails as soon as a fix exists and the image lacks it |
+| Secrets in the image | None | Trivy secret scanner; `.dockerignore` is an allowlist (only `requirements-api.txt`, `api.py`, `__init__.py`), so `.env`, `.git`, `.venv` and `data/` never reach the build |
+| Runs as root | No | `USER app` (uid 10001); `id` inside the container and in CI |
+| Writable filesystem | No | `read_only: true`; writing to `/app` fails, only `/tmp` (in memory) is writable |
+| Linux capabilities / privilege escalation | None | `cap_drop: [ALL]` (`CapEff` = 0) and `no-new-privileges` (`NoNewPrivs` = 1) |
+| Network exposure | Local only | Both ports published on `127.0.0.1`; inside Docker the API reaches the database by service name |
+| Server banner (R3) | Hidden | No `server` header in responses |
+| Attack surface | Reduced | No job-radar, pandas, numpy, git, `pip` or uvicorn dev extras (auto-reload, websockets) in the image |
+
+```bash
+docker compose up -d --build --wait
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \
+  image --scanners vuln,secret --severity HIGH,CRITICAL job-radar-cloud-api
+```
 
 ## Findings
 
@@ -105,6 +128,6 @@ user B's objects, on every method.
 |---|---|---|
 | R1 | No authentication (API2) | API key or JWT before exposing it; keep `/health` public |
 | R2 | No rate limiting (API4) | Rate limit at the gateway or with middleware (a connection pool is already in place) |
-| R3 | `server: uvicorn` banner (API8) | Documented run command uses `--no-server-header`; enforce it in the container |
+| R3 | `server: uvicorn` banner (API8) | **Closed**: the container's command has `--no-server-header` (checked by `tests/test_container.py`) |
 | R4 | `/docs` public | Disable or protect in production |
 | R5 | Local database password `jobradar` | Only for local Docker; use a secret manager in the cloud |

@@ -13,10 +13,18 @@ job-radar (sources, scoring, filters)  ──►  save_jobs.py  ──►  Postg
 
 ## Run it
 
-Requirements: Python 3.10+, Docker Desktop.
+Requirements: Docker Desktop (and Python 3.10+ to collect jobs or develop).
+
+Database + API with one command, then open http://127.0.0.1:8010/docs:
 
 ```bash
-docker compose up -d                 # PostgreSQL on 127.0.0.1:5433, tables created on first start
+docker compose up -d --build --wait  # PostgreSQL on 127.0.0.1:5433 + API on 127.0.0.1:8010, both healthy
+docker compose down                  # stop both (add -v to also delete the saved jobs)
+```
+
+To collect jobs, run the queries and develop:
+
+```bash
 python -m venv .venv
 .venv\Scripts\activate               # Windows  (macOS/Linux: source .venv/bin/activate)
 pip install -r requirements-dev.txt  # app + test and quality tools
@@ -28,11 +36,14 @@ pytest --cov                         # coverage (fails below 95 %)
 pip-audit                            # known vulnerabilities in dependencies
 ```
 
-Start the API, then open http://127.0.0.1:8010/docs to try every endpoint from the browser:
+To run the API outside Docker while editing it (stop the `api` container first: `docker compose stop api`):
 
 ```bash
 uvicorn jobradar_db.api:app --port 8010 --no-server-header --reload
 ```
+
+The API image only installs `requirements-api.txt` (FastAPI, uvicorn, psycopg): the API reads PostgreSQL and
+never imports job-radar, which is needed only by `save_jobs.py`.
 
 `config.yaml` and `profile.yaml` are job-radar's own files: use the examples here or point to other ones with
 `--config` and `--profile`. Running `save_jobs.py` again never duplicates jobs: it updates them.
@@ -77,13 +88,19 @@ Highlights: parameterized SQL only, validated and bounded inputs (`422`), read-o
 hardening headers, no CORS, and links from third-party job boards limited to `http(s)` in code and with a
 database constraint.
 
+Container: runs as a non-root user, read-only filesystem, all Linux capabilities dropped,
+`no-new-privileges`, ports bound to `127.0.0.1` only, no `pip` or build tools in the image. Scanned with
+**Trivy** in CI: the build fails on any HIGH or CRITICAL vulnerability that has a published fix.
+
 ## Tests and quality
 
 `pytest` creates a throwaway schema per test, so tests never touch the saved data. They check that saving
 twice does not duplicate, skills are shared and replaced correctly, salaries are converted to USD, every
 query runs, every API endpoint and filter works, and the security fixes hold (`tests/test_security.py`).
 CI runs on every push (GitHub Actions, with a PostgreSQL service): `ruff` lint, tests with **100 % coverage**
-(the build fails below 95 %) and `pip-audit`.
+(the build fails below 95 %) and `pip-audit`. A second job builds the image, starts database + API with
+`docker compose up --wait`, calls the API through the published port and scans the image with Trivy.
+`tests/test_container.py` keeps the container hardening from being removed by accident.
 
 ## Performance (green code)
 
@@ -95,8 +112,13 @@ Measured on 1,541 real jobs, 400 requests with 10 in parallel (`scripts/load_tes
 | Connection pool instead of one connection per request | ~393 req/s, median 21 ms | ~750 req/s, median 10 ms |
 | `/jobs`: pick the page first, then its skills (`EXPLAIN ANALYZE`) | 6.0 ms | 0.84 ms |
 | CI: pip cache, a newer push cancels the run in progress, 10 min timeout | every run to the end | outdated runs stop |
+| API image: only the API's dependencies (no job-radar, pandas, numpy, git), no `pip`, no uvicorn dev extras | 620 MB (143 MB compressed) | 284 MB (69.5 MB compressed) |
+
+The API in the container serves the same load as the API run directly on Windows (both ~500 req/s, median
+~17 ms, measured back to back with 1,000 requests) and uses ~48 MiB of memory. The image includes ~40 MB of
+Debian security updates the base image did not have yet; that cost is kept on purpose.
 
 
 ## Next steps
 
-Full Docker Compose → cloud deploy (CD) → split into services with a message queue.
+Cloud deploy (CD) → split into services with a message queue.

@@ -9,7 +9,10 @@ en las ofertas que pasan los filtros?". Además las expone en una API REST de so
 
 | Archivo | Para qué sirve |
 |---|---|
-| `docker-compose.yml` | Levanta PostgreSQL con Docker en el puerto 5433. |
+| `docker-compose.yml` | Levanta PostgreSQL (puerto 5433) y la API (puerto 8010) con un solo comando. |
+| `Dockerfile` | La "receta" para armar la imagen de la API. |
+| `.dockerignore` | Qué archivos pueden entrar en la imagen (todo lo demás queda fuera). |
+| `requirements-api.txt` | Solo las librerías que la API necesita (las que se instalan en la imagen). |
 | `db/schema.sql` | Crea las 3 tablas. Se ejecuta solo la primera vez que arranca la base. |
 | `db/migrations/` | Cambios para bases creadas antes de un cambio en `schema.sql`. |
 | `jobradar_db/store.py` | La función `save_jobs`: guarda cada oferta y sus habilidades. |
@@ -73,6 +76,51 @@ Ejemplos:
 - Los valores del usuario van como `%(parámetro)s`, nunca pegados al SQL, así que una inyección SQL se
   trata como texto.
 
+## Docker: todo con un comando
+
+```
+docker compose up -d --build --wait
+```
+Levanta la base de datos y la API, y espera hasta que las dos estén sanas. Luego se abre
+http://127.0.0.1:8010/docs. Para detener todo: `docker compose down`.
+
+Conceptos:
+- **Imagen:** una "caja" con todo lo que la API necesita (Python, librerías y código). Se arma una vez y
+  funciona igual en cualquier máquina con Docker, sin instalar Python ni crear un venv.
+- **Contenedor:** una imagen en marcha. Es como la diferencia entre una receta impresa y el plato servido.
+- **`Dockerfile`:** la receta de la imagen, paso a paso. Cada paso es una **capa**. Docker guarda las capas
+  y solo rehace las que cambiaron: por eso `requirements-api.txt` se copia antes que el código, y cambiar
+  el código no reinstala las librerías.
+- **`.dockerignore`:** la lista de lo que puede entrar en la imagen. Aquí funciona al revés que un
+  `.gitignore`: primero se excluye todo (`*`) y después se permiten solo 3 archivos. Así nunca entran por
+  accidente `.env`, `.git`, `.venv` ni los datos.
+- **Healthcheck:** una pregunta que Docker hace cada 10 s ("¿sigues bien?"). La API responde en `/health`,
+  y esa respuesta solo es "ok" si también llega a la base de datos.
+- **`depends_on` + `service_healthy`:** la API arranca recién cuando PostgreSQL acepta conexiones.
+
+Un detalle importante: **dentro de Docker, la API encuentra la base por el nombre del servicio, `db`**, y
+en su puerto interno 5432 (`postgresql://...@db:5432/jobradar`). `127.0.0.1` dentro del contenedor sería
+el propio contenedor, no la PC. Desde Windows se sigue usando `127.0.0.1:5433` y `127.0.0.1:8010`.
+
+Para editar la API con recarga automática, se detiene el contenedor (`docker compose stop api`) y se usa
+`uvicorn ... --reload` como antes.
+
+### Seguridad del contenedor
+- **Usuario sin privilegios** (uid 10001), no root: si alguien tomara control de la API, no podría
+  administrar el contenedor.
+- **Sistema de archivos de solo lectura**, **sin capacidades de Linux** (`cap_drop: ALL`) y
+  **`no-new-privileges`**: el contenedor no puede escribir archivos ni pedir más permisos.
+- **Puertos solo en `127.0.0.1`**: otras máquinas de la red no llegan a la API ni a la base.
+- **Trivy** escanea la imagen en busca de vulnerabilidades conocidas (CVE) y secretos. El primer escaneo
+  encontró 5 vulnerabilidades altas en copias de librerías que trae `pip` y 9 paquetes de Debian con
+  parche disponible. Se arregló quitando `pip` de la imagen final (la API no instala nada mientras corre)
+  y aplicando las actualizaciones de seguridad de Debian. Quedan 47 altas **sin parche publicado** por
+  Debian: no hay nada que instalar todavía. El CI falla en cuanto exista un parche y la imagen no lo tenga.
+
+```
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image --severity HIGH,CRITICAL job-radar-cloud-api
+```
+
 ## Seguridad: OWASP API Top 10
 
 El reporte completo está en `docs/SECURITY.md`. En resumen:
@@ -118,9 +166,13 @@ Al cerrar cada paso se ejecutan estas revisiones. El CI las repite en cada `git 
 | Linter | `ruff check .` | Errores probables, imports, estilo y reglas de seguridad (bandit) |
 | Cobertura | `pytest --cov` | Qué porcentaje del código ejecutan los tests. Hoy: 100 %. Si baja de 95 %, el CI falla |
 | Librerías | `pip-audit` | Si alguna dependencia tiene vulnerabilidades conocidas (CVE) |
+| Contenedor | `tests/test_container.py` + Trivy en el CI | Que no se pierda la configuración segura y que la imagen no tenga CVE con parche |
 
 Las herramientas se instalan con `pip install -r requirements-dev.txt`. `requirements.txt` solo tiene lo
-necesario para ejecutar la aplicación.
+necesario para ejecutar la aplicación, y `requirements-api.txt` solo lo que necesita la API.
+
+El CI tiene dos trabajos que corren en paralelo: `test` (ruff, tests, cobertura, pip-audit) y `container`
+(construye la imagen, levanta todo con `docker compose up --wait`, llama a la API y escanea con Trivy).
 
 ## Green code
 
@@ -135,6 +187,12 @@ una opinión, por eso cada cambio se midió antes y después:
    después se tomaban 20. Ahora se eligen las 20 y se buscan solo sus habilidades. `EXPLAIN ANALYZE`:
    de 6,0 ms a 0,84 ms, y la diferencia crece con la cantidad de ofertas.
 4. **CI:** caché de pip, una ejecución nueva cancela la anterior de la misma rama, y límite de 10 minutos.
+5. **Imagen de la API más chica:** la primera versión instalaba todo `requirements.txt`, incluido
+   job-radar con pandas, numpy y librerías de PDF, que la API no usa: **620 MB** (143 MB comprimida).
+   Con solo las librerías de la API, sin `pip` y sin los extras de uvicorn para desarrollo: **284 MB**
+   (69,5 MB comprimida). Las actualizaciones de seguridad de Debian suman ~40 MB; se dejan a propósito.
+   La API en el contenedor rinde lo mismo que fuera de Docker (las dos ~500 peticiones por segundo,
+   medidas una tras otra) y usa ~48 MiB de memoria. Para ver el tamaño: `docker image ls job-radar-cloud-api`.
 
 Para medir:
 ```
@@ -146,5 +204,8 @@ Y para ver el plan de una consulta en PostgreSQL: anteponer `EXPLAIN ANALYZE` (p
 
 ## Si algo falla
 - "PostgreSQL not available" en los tests: Docker Desktop no está abierto o falta `docker compose up -d`.
+- "port is already allocated" en el 8010: la API está corriendo también con `uvicorn` fuera de Docker.
+  Detener uno de los dos (`docker compose stop api` o cerrar el `uvicorn`).
+- La API no arranca en Docker: `docker compose logs api`.
 - Para empezar con la base vacía: `docker compose down -v` (borra los datos guardados) y luego
   `docker compose up -d`.
