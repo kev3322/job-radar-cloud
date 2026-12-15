@@ -80,30 +80,46 @@ jobs:
       - name: Known vulnerabilities in dependencies (pip-audit)
         run: pip-audit
 
-  # Step 3: the same "docker compose up" used locally must build, start and pass a security scan
+  # Steps 3 and 6: the same `docker compose up` used locally must build, start, work end to end and pass a scan
   container:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
-      - name: Build and start database + API (waits until both are healthy)
-        run: docker compose up -d --build --wait
+      - name: Build every image (API, saver, collector)
+        run: docker compose --profile collect build
+
+      - name: Start the system (db, kafka, topics, saver, api) and wait until all are healthy
+        run: docker compose up -d --wait
 
       - name: Smoke test through the published port
         run: |
           curl -fsS http://127.0.0.1:8010/health
           curl -fsS "http://127.0.0.1:8010/jobs?limit=1"
-          test "$(docker compose exec -T api id -u)" != "0"   # never root
+          for svc in api saver; do test "$(docker compose exec -T $svc id -u)" != "0"; done   # never root
 
-      - name: Image size
-        run: docker image ls job-radar-cloud-api
+      - name: End to end - a message in Kafka reaches the API through the saver
+        run: |
+          msg='ci:1|{"v": 1, "job_key": "ci:1", "source": "ci", "title": "CI Smoke Test", "company": "CI", "url": "https://example.com/ci", "location": "", "countries": ["Peru"], "modality": "remote", "salary_min": null, "salary_max": null, "score": 99, "passed": true, "posted_at": null, "matched_skills": ["Python"], "missing_skills": []}'
+          echo "$msg" | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
+            --bootstrap-server kafka:9092 --topic jobs.raw --property parse.key=true --property "key.separator=|"
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8010/jobs | grep -q "CI Smoke Test" && echo "saved and served" && exit 0
+            sleep 1
+          done
+          echo "the message never reached the API"; exit 1
+
+      - name: Image sizes
+        run: docker image ls "job-radar-cloud-*"
 
       - name: Vulnerability and secret scan (Trivy) - fails on HIGH/CRITICAL with a published fix
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \
-            image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
-            job-radar-cloud-api
+          for image in api saver collector; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \
+              image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+              job-radar-cloud-$image
+          done
 
       - name: Logs if something failed
         if: failure()
@@ -111,4 +127,4 @@ jobs:
 
       - name: Stop
         if: always()
-        run: docker compose down -v
+        run: docker compose --profile collect down -v
