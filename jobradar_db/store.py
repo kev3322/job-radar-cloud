@@ -1,11 +1,17 @@
-"""Saves job-radar jobs into PostgreSQL without duplicates."""
+"""Saves jobs into PostgreSQL without duplicates.
+
+save_jobs() takes job-radar Job objects; save_rows() takes plain dicts (from Kafka messages), so the saver
+service does not need job-radar installed.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from job_radar.models import Job
+if TYPE_CHECKING:  # only for type hints: importing job-radar at runtime is not needed here
+    from job_radar.models import Job
 
 # Insert a job, or update it if its job_key already exists (an "upsert").
 # first_seen_at is kept from the first time; last_seen_at moves to now.
@@ -76,18 +82,29 @@ def job_row(job: Job, passed: bool, fx_to_usd: dict[str, float] | None) -> dict:
     }
 
 
+def job_rows(jobs: Iterable[Job], passed_keys: set[str], fx_to_usd: dict[str, float] | None) -> Iterable[dict]:
+    """Every Job as a row dict with its skills, the same shape as a jobs.raw message."""
+    for job in jobs:
+        yield {**job_row(job, job.key in passed_keys, fx_to_usd),
+               "matched_skills": job.matched_skills, "missing_skills": job.missing_skills}
+
+
 def save_jobs(conn, jobs: Iterable[Job], passed_keys: set[str] | None = None,
               fx_to_usd: dict[str, float] | None = None) -> SaveResult:
     """Saves every job and its skills in one transaction. Running it twice adds no duplicates.
 
     passed_keys: keys of the jobs that passed the config.yaml filters (pipeline.matches).
     """
-    passed_keys = passed_keys or set()
+    return save_rows(conn, job_rows(jobs, passed_keys or set(), fx_to_usd))
+
+
+def save_rows(conn, rows: Iterable[dict]) -> SaveResult:
+    """Saves rows (job_row() values plus matched_skills / missing_skills) in one transaction."""
     result = SaveResult()
     skill_ids: dict[str, int] = {}
     with conn.transaction(), conn.cursor() as cur:
-        for job in jobs:
-            cur.execute(UPSERT_JOB, job_row(job, job.key in passed_keys, fx_to_usd))
+        for row in rows:
+            cur.execute(UPSERT_JOB, row)
             job_id, inserted = cur.fetchone()
             if inserted:
                 result.new += 1
@@ -96,13 +113,14 @@ def save_jobs(conn, jobs: Iterable[Job], passed_keys: set[str] | None = None,
 
             # The skills of a job can change (e.g. a skill was added to the profile): replace them.
             cur.execute("DELETE FROM job_skills WHERE job_id = %s", (job_id,))
-            names = dict.fromkeys(s for s in [*job.matched_skills, *job.missing_skills] if s)  # unique, in order
+            matched = set(row["matched_skills"])
+            names = dict.fromkeys(s for s in [*row["matched_skills"], *row["missing_skills"]] if s)  # unique, in order
             for name in names:
                 if name not in skill_ids:
                     cur.execute(UPSERT_SKILL, (name,))
                     skill_ids[name] = cur.fetchone()[0]
                 cur.execute(
                     "INSERT INTO job_skills (job_id, skill_id, has_it) VALUES (%s, %s, %s)",
-                    (job_id, skill_ids[name], name in job.matched_skills),
+                    (job_id, skill_ids[name], name in matched),
                 )
     return result
