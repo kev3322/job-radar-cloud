@@ -1,5 +1,6 @@
-# Database + API with one command: `docker compose up -d --build`
-# then open http://127.0.0.1:8010/docs
+# The whole system with one command: `docker compose up -d --build --wait`
+#   db (PostgreSQL) + api (http://127.0.0.1:8010/docs) + kafka + saver
+# Collect jobs: `docker compose run --rm collector` · Kafka web page: `docker compose --profile tools up -d`
 # The password is only for this local database (bound to 127.0.0.1, never exposed).
 services:
   db:
@@ -72,6 +73,66 @@ services:
       timeout: 10s
       retries: 20
       start_period: 10s
+
+  # Creates the topics once Kafka is up, then exits. Topics are part of the setup, written down here
+  # (auto-creation is off), so a new computer or CI gets exactly the same ones.
+  kafka-init:
+    image: apache/kafka:4.4.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for topic in jobs.raw jobs.dlq; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
+            --topic "$$topic" --partitions 1 --replication-factor 1 || exit 1
+        done
+    restart: "no"
+
+  # Reads jobs.raw and stores the jobs in PostgreSQL; always on, waiting for new messages
+  saver:
+    build:
+      context: .
+      dockerfile: Dockerfile.saver
+    environment:
+      DATABASE_URL: postgresql://jobradar:jobradar@db:5432/jobradar
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      db:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully   # the topics exist
+    read_only: true
+    tmpfs:
+      - /tmp                         # only the heartbeat file is written
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  # Searches jobs and publishes them, then exits. Run on demand: docker compose run --rm collector
+  # (a profile keeps it out of `up`, so starting the system never hits the job boards by surprise)
+  collector:
+    build:
+      context: .
+      dockerfile: Dockerfile.collector
+    profiles: [collect]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    volumes:
+      - ./config.yaml:/config/config.yaml:ro
+      - ./profile.yaml:/config/profile.yaml:ro
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
 
   # Web page to see topics and messages: docker compose --profile tools up -d
   # (a "profile" keeps it off by default, so CI and normal starts do not download it)

@@ -1,0 +1,3 @@
+# What the saver container needs (see Dockerfile.saver): Kafka in, PostgreSQL out. No job-radar.
+psycopg[binary]>=3.2
+confluent-kafka>=2.6

@@ -1,0 +1,31 @@
+# Image for the saver service: reads jobs.raw from Kafka and stores the jobs in PostgreSQL.
+# Build: docker build -f Dockerfile.saver -t job-radar-cloud-saver .
+# Same hardening as the API image (see Dockerfile). It needs no job-radar: messages are already database rows.
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+# Security patches Debian already published but the base image does not have yet
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements-saver.txt .
+RUN pip install -r requirements-saver.txt \
+    && pip uninstall -y pip
+
+COPY jobradar_db/__init__.py jobradar_db/messages.py jobradar_db/saver.py jobradar_db/store.py jobradar_db/
+
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+USER app
+
+# The saver has no web page: it writes the time to /tmp/heartbeat on every loop, and this checks it is recent
+HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["python", "-m", "jobradar_db.saver", "--check-heartbeat", "/tmp/heartbeat"]
+
+CMD ["python", "-m", "jobradar_db.saver", "--heartbeat-file", "/tmp/heartbeat", "-v"]

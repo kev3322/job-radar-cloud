@@ -1,0 +1,43 @@
+# Image for the collector service: searches jobs with job-radar and publishes them to Kafka.
+# Build: docker build -f Dockerfile.collector -t job-radar-cloud-collector .
+#
+# Two stages: job-radar is installed from GitHub, which needs git. git stays in the "build" stage;
+# the final image only gets the ready virtual environment, so it has no build tools.
+
+# ---------- Stage 1: install the dependencies ----------
+FROM python:3.13-slim AS build
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH" PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+
+COPY requirements-collector.txt .
+RUN pip install -r requirements-collector.txt \
+    && pip uninstall -y pip
+
+# ---------- Stage 2: what actually runs ----------
+FROM python:3.13-slim
+
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip uninstall -y pip
+
+COPY --from=build /opt/venv /opt/venv
+WORKDIR /app
+COPY jobradar_db/__init__.py jobradar_db/collector.py jobradar_db/messages.py jobradar_db/search.py \
+     jobradar_db/store.py jobradar_db/
+
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+USER app
+
+# config.yaml and profile.yaml are mounted read-only at /config (docker-compose.yml): data, not code
+ENTRYPOINT ["python", "-m", "jobradar_db.collector"]
+CMD ["--config", "/config/config.yaml", "--profile", "/config/profile.yaml", "-v"]

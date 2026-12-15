@@ -1,5 +1,5 @@
-# Runtime dependencies (API + save_jobs.py). For development and CI: requirements-dev.txt
+# Everything needed to run every part outside Docker (API, services, save_jobs.py, run_query.py).
+# Each container installs only its own file. For development and CI: requirements-dev.txt
 -r requirements-api.txt
-# job-radar itself, used as a library by save_jobs.py (sources, scoring, filters)
-job-radar @ git+https://github.com/kev3322/job-radar@main
-confluent-kafka>=2.6          # Kafka client for the collector and saver services
+-r requirements-saver.txt
+-r requirements-collector.txt
