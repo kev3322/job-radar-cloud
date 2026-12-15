@@ -4,25 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 import run_query
 import save_jobs
 from factories import make_job
-from jobradar_db import database_url, search
+from jobradar_db import search
 from jobradar_db.api import app
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-@pytest.fixture
-def test_db_url(conn, monkeypatch):
-    """DATABASE_URL pointing at this test's throwaway schema, for code that opens its own connections."""
-    schema = conn.execute("SHOW search_path").fetchone()[0]
-    sep = "&" if "?" in database_url() else "?"
-    monkeypatch.setenv("DATABASE_URL", f"{database_url()}{sep}options=-csearch_path%3D{schema}")
-    return conn
 
 
 def test_as_table():

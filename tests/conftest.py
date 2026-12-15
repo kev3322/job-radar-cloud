@@ -12,10 +12,12 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from confluent_kafka import KafkaException
+from confluent_kafka.admin import AdminClient, NewTopic
 from fastapi.testclient import TestClient
 
 from factories import API_JOBS, API_PASSED
-from jobradar_db import database_url
+from jobradar_db import database_url, kafka_servers
 from jobradar_db.api import app, get_conn
 from jobradar_db.store import save_jobs
 
@@ -49,3 +51,42 @@ def client(conn):
     app.dependency_overrides[get_conn] = lambda: conn
     yield TestClient(app)
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def test_db_url(conn, monkeypatch):
+    """DATABASE_URL pointing at this test's throwaway schema, for code that opens its own connections."""
+    schema = conn.execute("SHOW search_path").fetchone()[0]
+    sep = "&" if "?" in database_url() else "?"
+    monkeypatch.setenv("DATABASE_URL", f"{database_url()}{sep}options=-csearch_path%3D{schema}")
+    return conn
+
+
+@pytest.fixture
+def kafka_admin():
+    """Kafka admin client; skips the test without Kafka, unless REQUIRE_KAFKA is set (as in CI)."""
+    admin = AdminClient({"bootstrap.servers": kafka_servers()})
+    try:
+        admin.list_topics(timeout=3)
+    except KafkaException as e:
+        if os.environ.get("REQUIRE_KAFKA"):  # in CI a green run must mean the Kafka tests really ran
+            raise
+        pytest.skip(f"Kafka not available ({e}): run `docker compose up -d`")
+    return admin
+
+
+@pytest.fixture
+def new_topic(kafka_admin):
+    """Creates throwaway topics on the local Kafka and deletes them afterwards."""
+    created = []
+
+    def make() -> str:
+        name = f"test.{uuid.uuid4().hex[:12]}"
+        kafka_admin.create_topics([NewTopic(name, num_partitions=1, replication_factor=1)])[name].result(timeout=10)
+        created.append(name)
+        return name
+
+    yield make
+    if created:
+        for future in kafka_admin.delete_topics(created).values():
+            future.result(timeout=10)

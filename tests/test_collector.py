@@ -1,13 +1,12 @@
 """The collector service and the jobs.raw message contract.
 
-Most tests use a fake producer (no Kafka needed). The last one sends and reads real messages: it needs
-Kafka running (`docker compose up -d`) and is skipped without it, unless REQUIRE_KAFKA is set (as in CI).
+Most tests use a fake producer (no Kafka needed). The last one sends and reads real messages through the
+`new_topic` fixture (conftest.py), which needs Kafka running.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 from confluent_kafka import Consumer, KafkaException
-from confluent_kafka.admin import AdminClient, NewTopic
 
 from factories import make_job
 from jobradar_db import collector, kafka_servers
@@ -158,23 +156,8 @@ def test_main_stops_before_searching_if_the_topic_is_missing(monkeypatch, capsys
 
 # ---------- Real Kafka ----------
 
-@pytest.fixture
-def kafka_topic():
-    """A throwaway topic on the local Kafka, deleted afterwards."""
-    admin = AdminClient({"bootstrap.servers": kafka_servers()})
-    try:
-        admin.list_topics(timeout=3)
-    except KafkaException as e:
-        if os.environ.get("REQUIRE_KAFKA"):  # set in CI: a green run must mean this test really ran
-            raise
-        pytest.skip(f"Kafka not available ({e}): run `docker compose up -d`")
-    name = f"test.{uuid.uuid4().hex[:12]}"
-    admin.create_topics([NewTopic(name, num_partitions=1, replication_factor=1)])[name].result(timeout=10)
-    yield name
-    admin.delete_topics([name])[name].result(timeout=10)
-
-
-def test_real_kafka_round_trip(kafka_topic, fake_search, capsys):
+def test_real_kafka_round_trip(new_topic, fake_search, capsys):
+    kafka_topic = new_topic()
     assert collector.main([*ARGS, "--topic", kafka_topic]) == 0
     assert "2 published" in capsys.readouterr().out
 
