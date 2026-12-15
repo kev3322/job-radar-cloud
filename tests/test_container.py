@@ -65,7 +65,7 @@ def test_dockerignore_is_an_allowlist():
         "requirements-api.txt", "jobradar_db/__init__.py jobradar_db/api.py"}
 
 
-@pytest.mark.parametrize("service", ["db", "api"])
+@pytest.mark.parametrize("service", sorted(COMPOSE["services"]))
 def test_ports_are_bound_to_localhost_only(service):
     for port in COMPOSE["services"][service]["ports"]:
         assert port.startswith("127.0.0.1:"), f"{service} would be reachable from the network: {port}"
