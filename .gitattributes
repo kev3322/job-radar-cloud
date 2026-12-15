@@ -1,0 +1,3 @@
+# Unix line endings (LF) everywhere, also on Windows: Dockerfiles, shell snippets in docker-compose.yml and
+# the CI run inside Linux, where Windows line endings (CRLF) break commands split with "\".
+* text=auto eol=lf
