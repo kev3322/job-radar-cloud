@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 import run_query
 import save_jobs
 from factories import make_job
-from jobradar_db import database_url
+from jobradar_db import database_url, search
 from jobradar_db.api import app
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -51,9 +51,9 @@ def test_run_query_needs_one_file(capsys):
 def test_save_jobs_script_end_to_end(test_db_url, monkeypatch, capsys):
     """The whole script with job-radar's network calls replaced by two known jobs."""
     jobs = [make_job("1", title="Backend Developer"), make_job("2", title="Senior Staff Engineer")]
-    monkeypatch.setattr(save_jobs.pipeline, "collect", lambda cfg: list(jobs))
-    monkeypatch.setattr(save_jobs.pipeline, "analyze", lambda js, profile: js)
-    monkeypatch.setattr(save_jobs.fx, "resolve", lambda cfg: {})
+    monkeypatch.setattr(search.pipeline, "collect", lambda cfg: list(jobs))
+    monkeypatch.setattr(search.pipeline, "analyze", lambda js, profile: js)
+    monkeypatch.setattr(search.fx, "resolve", lambda cfg: {})
     args = ["--config", str(ROOT / "config.yaml"), "--profile", str(ROOT / "profile.yaml")]
 
     assert save_jobs.main(args) == 0
