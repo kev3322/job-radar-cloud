@@ -2,3 +2,4 @@
 -r requirements-api.txt
 # job-radar itself, used as a library by save_jobs.py (sources, scoring, filters)
 job-radar @ git+https://github.com/kev3322/job-radar@main
+confluent-kafka>=2.6          # Kafka client for the collector and saver services
