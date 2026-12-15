@@ -295,3 +295,48 @@ def test_batch_of_only_poison_touches_no_table(conn):
     dlq = FakeDLQ()
     assert saver.handle_batch(conn, [FakeMessage(None, b"x")], dlq) == saver.BatchResult(saved=0, rejected=1)
     assert count(conn, "jobs") == 0 and dlq.flushed
+
+
+# ---------- Heartbeat (container healthcheck) ----------
+
+def test_heartbeat_is_written_on_every_loop(conn, tmp_path):
+    beats = []
+    saver.run(FakeConsumer([[good()]]), conn, FakeDLQ(), once=True, heartbeat=lambda: beats.append(1))
+    assert len(beats) == 2  # one per consume call
+
+
+def test_heartbeat_check(tmp_path, monkeypatch):
+    beat = tmp_path / "beat"
+    assert saver.main(["--check-heartbeat", str(beat)]) == 1        # no file yet
+    saver.write_heartbeat(beat)
+    assert saver.main(["--check-heartbeat", str(beat)]) == 0        # fresh
+    monkeypatch.setattr(saver.time, "time", lambda: 10**10)
+    assert saver.main(["--check-heartbeat", str(beat)]) == 1        # stale: the loop is stuck
+    beat.write_text("garbage", encoding="ascii")
+    assert saver.heartbeat_is_fresh(beat) is False
+
+
+def test_main_writes_the_heartbeat_file(test_db_url, tmp_path, monkeypatch):
+    beat = tmp_path / "beat"
+    monkeypatch.setattr(saver, "make_consumer", lambda servers, group: FakeConsumer([]))
+    monkeypatch.setattr(saver, "make_dlq_producer", lambda servers: FakeDLQ())
+    assert saver.main(["--once", "--heartbeat-file", str(beat)]) == 0
+    assert saver.heartbeat_is_fresh(beat)
+
+
+# ---------- Security: a message is untrusted input ----------
+
+def test_sql_injection_in_a_message_is_stored_as_plain_text(conn):
+    payload = "x'); DROP TABLE jobs; --"
+    res = saver.handle_batch(conn, [good("1", title=payload, company="' OR '1'='1",
+                                         matched_skills=["Python'; DELETE FROM skills; --"])], FakeDLQ())
+    assert res.saved == 1
+    assert conn.execute("SELECT title, company FROM jobs").fetchone() == (payload, "' OR '1'='1")
+    # nothing deleted or dropped: every value is a bound query parameter, stored literally
+    assert sorted(r[0] for r in conn.execute("SELECT name FROM skills")) == ["AWS", "Python'; DELETE FROM skills; --"]
+
+
+def test_script_in_a_message_is_kept_as_data_and_its_link_dropped(conn):
+    saver.handle_batch(conn, [edited(title="<script>alert(1)</script>", url="data:text/html,<script>x</script>")],
+                       FakeDLQ())
+    assert conn.execute("SELECT title, url FROM jobs").fetchone() == ("<script>alert(1)</script>", "")

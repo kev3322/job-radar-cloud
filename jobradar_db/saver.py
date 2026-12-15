@@ -18,6 +18,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import psycopg
 from confluent_kafka import Consumer, Message, Producer
@@ -157,7 +158,8 @@ def handle_batch(conn, messages: list[Message], dlq: Producer, dlq_topic: str = 
 
 def run(consumer: Consumer, conn, dlq: Producer, topic: str = TOPIC, dlq_topic: str = DLQ_TOPIC,
         once: bool = False, idle_seconds: float = 5,
-        should_stop: Callable[[], bool] = lambda: False) -> BatchResult:
+        should_stop: Callable[[], bool] = lambda: False,
+        heartbeat: Callable[[], None] = lambda: None) -> BatchResult:
     """Reads batches until stopped (or, with once=True, until nothing new arrives for idle_seconds).
 
     Joining the group takes a few seconds; "nothing new" only counts once Kafka has assigned the topic's
@@ -169,6 +171,7 @@ def run(consumer: Consumer, conn, dlq: Producer, topic: str = TOPIC, dlq_topic: 
     started = time.monotonic()
     try:
         while not should_stop():
+            heartbeat()  # "still alive": the container's healthcheck reads it
             messages = consumer.consume(BATCH_SIZE, timeout=idle_seconds if once else 1)
             if not messages:
                 if once and (assigned["done"] or time.monotonic() - started > ASSIGN_TIMEOUT):
@@ -184,6 +187,18 @@ def run(consumer: Consumer, conn, dlq: Producer, topic: str = TOPIC, dlq_topic: 
     return total
 
 
+def write_heartbeat(path: Path) -> None:
+    path.write_text(str(time.time()), encoding="ascii")
+
+
+def heartbeat_is_fresh(path: Path, max_age: float = 60) -> bool:
+    """For the container healthcheck: did the loop run in the last max_age seconds?"""
+    try:
+        return time.time() - float(path.read_text(encoding="ascii")) < max_age
+    except (OSError, ValueError):
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Read jobs from Kafka and save them in PostgreSQL.")
     ap.add_argument("--bootstrap-servers", default=kafka_servers(),
@@ -194,8 +209,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--group", default=GROUP_ID, help="consumer group (Kafka remembers its position)")
     ap.add_argument("--once", action="store_true", help="stop when there are no new messages")
     ap.add_argument("--idle-seconds", type=float, default=5, help="with --once: how long 'no new messages' lasts")
+    ap.add_argument("--heartbeat-file", type=Path, help="file touched on every loop (container healthcheck)")
+    ap.add_argument("--check-heartbeat", type=Path, metavar="FILE",
+                    help="only check that FILE is fresh, exit 0 or 1 (used by the healthcheck)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
+    if args.check_heartbeat:
+        return 0 if heartbeat_is_fresh(args.check_heartbeat) else 1
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")
 
     stop = {"now": False}
@@ -210,7 +230,8 @@ def main(argv: list[str] | None = None) -> int:
     with psycopg.connect(args.database_url) as conn:
         print(f"Reading {args.topic!r} as group {args.group!r}...", file=sys.stderr)
         res = run(consumer, conn, make_dlq_producer(args.bootstrap_servers), args.topic, args.dlq_topic,
-                  once=args.once, idle_seconds=args.idle_seconds, should_stop=lambda: stop["now"])
+                  once=args.once, idle_seconds=args.idle_seconds, should_stop=lambda: stop["now"],
+                  heartbeat=(lambda: write_heartbeat(args.heartbeat_file)) if args.heartbeat_file else lambda: None)
     print(f"{res.saved} jobs saved, {res.rejected} messages sent to {args.dlq_topic!r}.")
     return 0
 

@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-
-from job_radar.models import Job
+from typing import TYPE_CHECKING
 
 from jobradar_db.store import job_row
+
+if TYPE_CHECKING:  # type hints only: the saver reads messages without job-radar installed
+    from job_radar.models import Job
 
 TOPIC = "jobs.raw"
 SCHEMA_VERSION = 1  # bump when a field changes meaning, so old and new readers can tell them apart
