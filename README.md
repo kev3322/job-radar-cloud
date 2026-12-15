@@ -6,21 +6,40 @@ salaries by work mode, and which skills are growing week over week.
 
 It also serves them through a read-only **REST API** built with **FastAPI**, documented with OpenAPI.
 
+Collecting and saving are two separate services connected by a **Kafka** message queue:
+
 ```
-job-radar (sources, scoring, filters)  ──►  save_jobs.py  ──►  PostgreSQL  ──►  queries/*.sql
-                                                                   └──────►  FastAPI  ──►  /jobs, /skills
+collector ──► Kafka topic jobs.raw ──► saver ──► PostgreSQL ──► API (/jobs, /skills)
+(job-radar:                  │        (validates,              └──► queries/*.sql
+ search, score)              │         saves in batches)
+                             └── messages that break the contract ──► jobs.dlq
 ```
+
+If the saver is down, jobs wait in Kafka and nothing is lost. `save_jobs.py` still does both steps in one
+process, without Kafka.
 
 ## Run it
 
 Requirements: Docker Desktop (and Python 3.10+ to collect jobs or develop).
 
-Database + API with one command, then open http://127.0.0.1:8010/docs:
+The whole system with one command, then open http://127.0.0.1:8010/docs:
 
 ```bash
-docker compose up -d --build --wait  # PostgreSQL on 127.0.0.1:5433 + API on 127.0.0.1:8010, both healthy
-docker compose down                  # stop both (add -v to also delete the saved jobs)
+docker compose up -d --build --wait     # PostgreSQL, Kafka (+ its topics), saver and API, all healthy
+docker compose run --rm collector       # search jobs and publish them; the saver stores them
+docker compose --profile tools up -d    # optional: Kafka web page on http://127.0.0.1:8080
+docker compose down                     # stop everything (add -v to also delete the saved data)
 ```
+
+| Service | Image | What it does |
+|---|---|---|
+| `db` | `postgres:17` | Stores jobs and skills (`127.0.0.1:5433`) |
+| `kafka` | `apache/kafka:4.4.0` | Message queue (`127.0.0.1:9094` from this computer, `kafka:9092` between containers) |
+| `kafka-init` | `apache/kafka:4.4.0` | Creates the `jobs.raw` and `jobs.dlq` topics, then exits (automatic topic creation is off) |
+| `saver` | `Dockerfile.saver` | Reads `jobs.raw` in batches of up to 500 and saves them; always on |
+| `collector` | `Dockerfile.collector` | Searches with job-radar and publishes one message per job; runs on demand (`collect` profile) |
+| `api` | `Dockerfile` | The read-only REST API (`127.0.0.1:8010`) |
+| `kafka-ui` | `kafbat/kafka-ui` | Web page to see topics, messages and consumer groups (`tools` profile, debug only) |
 
 To collect jobs, run the queries and develop:
 
@@ -28,9 +47,11 @@ To collect jobs, run the queries and develop:
 python -m venv .venv
 .venv\Scripts\activate               # Windows  (macOS/Linux: source .venv/bin/activate)
 pip install -r requirements-dev.txt  # app + test and quality tools
-python save_jobs.py                  # search jobs and save them (uses config.yaml + profile.yaml)
+python save_jobs.py                  # search jobs and save them directly, without Kafka
+python -m jobradar_db.collector -v   # or: search and publish to Kafka (127.0.0.1:9094)...
+python -m jobradar_db.saver --once   # ...and save what is in Kafka, then stop
 python run_query.py queries/01_top_skills.sql
-pytest                               # tests run against the Docker database
+pytest                               # tests run against the Docker database and Kafka
 ruff check .                         # linter
 pytest --cov                         # coverage (fails below 95 %)
 pip-audit                            # known vulnerabilities in dependencies
@@ -42,11 +63,24 @@ To run the API outside Docker while editing it (stop the `api` container first: 
 uvicorn jobradar_db.api:app --port 8010 --no-server-header --reload
 ```
 
-The API image only installs `requirements-api.txt` (FastAPI, uvicorn, psycopg): the API reads PostgreSQL and
-never imports job-radar, which is needed only by `save_jobs.py`.
+Each image installs only its own `requirements-*.txt`: the API and the saver never import job-radar (with
+pandas, numpy and git to install it), and the collector never talks to the database.
 
 `config.yaml` and `profile.yaml` are job-radar's own files: use the examples here or point to other ones with
-`--config` and `--profile`. Running `save_jobs.py` again never duplicates jobs: it updates them.
+`--config` and `--profile` (the collector container mounts them read-only). Saving a job again never
+duplicates it: it updates it.
+
+## Message contract (topic `jobs.raw`)
+
+One message per job. **Key:** `job_key` (`source:id`), so every version of a job lands in the same partition,
+in order. **Value:** UTF-8 JSON, version `"v": 1`, with the job already converted to database values (USD
+salary, safe URL, score 0-100) and its `matched_skills` / `missing_skills`, so the saver does not need
+job-radar ([jobradar_db/messages.py](jobradar_db/messages.py)).
+
+The saver reads as the consumer group `jobradar-saver` and commits its position only **after** a batch is
+in PostgreSQL ("at least once"): if it stops halfway, the batch is read again, and the upsert makes that
+harmless. A message that breaks the contract is copied to `jobs.dlq`, with the reason in its `error` header,
+and never blocks the rest.
 
 ## Data model
 
@@ -88,19 +122,26 @@ Highlights: parameterized SQL only, validated and bounded inputs (`422`), read-o
 hardening headers, no CORS, and links from third-party job boards limited to `http(s)` in code and with a
 database constraint.
 
-Container: runs as a non-root user, read-only filesystem, all Linux capabilities dropped,
-`no-new-privileges`, ports bound to `127.0.0.1` only, no `pip` or build tools in the image. Scanned with
+Containers (API, saver, collector): non-root user, read-only filesystem, all Linux capabilities dropped,
+`no-new-privileges`, ports bound to `127.0.0.1` only, no `pip` or build tools in the images. Scanned with
 **Trivy** in CI: the build fails on any HIGH or CRITICAL vulnerability that has a published fix.
+
+Message queue: every Kafka message is treated as untrusted input; the saver validates each field and moves
+poison messages to `jobs.dlq` (SQL injection, XSS and NUL payloads through Kafka are tested).
 
 ## Tests and quality
 
 `pytest` creates a throwaway schema per test, so tests never touch the saved data. They check that saving
 twice does not duplicate, skills are shared and replaced correctly, salaries are converted to USD, every
 query runs, every API endpoint and filter works, and the security fixes hold (`tests/test_security.py`).
-CI runs on every push (GitHub Actions, with a PostgreSQL service): `ruff` lint, tests with **100 % coverage**
-(the build fails below 95 %) and `pip-audit`. A second job builds the image, starts database + API with
-`docker compose up --wait`, calls the API through the published port and scans the image with Trivy.
-`tests/test_container.py` keeps the container hardening from being removed by accident.
+Kafka tests use throwaway topics; one runs the whole chain collector → Kafka → saver → PostgreSQL with a
+poison message included.
+CI runs on every push (GitHub Actions, with PostgreSQL and Kafka services): `ruff` lint, tests with
+**100 % coverage** (the build fails below 95 %) and `pip-audit`. `REQUIRE_DB` and `REQUIRE_KAFKA` turn a
+missing service into a failure, never a skipped test. A second job builds the three images, starts the
+system with `docker compose up --wait`, sends a message to Kafka and waits for it to appear in the API,
+then scans every image with Trivy. `tests/test_container.py` keeps the container hardening from being
+removed by accident.
 
 ## Performance (green code)
 
@@ -113,12 +154,19 @@ Measured on 1,541 real jobs, 400 requests with 10 in parallel (`scripts/load_tes
 | `/jobs`: pick the page first, then its skills (`EXPLAIN ANALYZE`) | 6.0 ms | 0.84 ms |
 | CI: pip cache, a newer push cancels the run in progress, 10 min timeout | every run to the end | outdated runs stop |
 | API image: only the API's dependencies (no job-radar, pandas, numpy, git), no `pip`, no uvicorn dev extras | 620 MB (143 MB compressed) | 284 MB (69.5 MB compressed) |
+| Saver image: only `psycopg` + `confluent-kafka`, no job-radar | 620 MB (an image with every dependency) | 258 MB |
+| Saver: one transaction per batch of 500 instead of one per job (1,424 real jobs, median of 3) | 8.49 s (168 jobs/s) | 3.87 s (368 jobs/s) |
+| Kafka: `zstd` compression of the JSON messages (2,849 messages, ~1.7 MB of JSON) | ~1.7 MB on disk | 247 KB on disk |
 
 The API in the container serves the same load as the API run directly on Windows (both ~500 req/s, median
 ~17 ms, measured back to back with 1,000 requests) and uses ~48 MiB of memory. The image includes ~40 MB of
 Debian security updates the base image did not have yet; that cost is kept on purpose.
 
+The collector image is 610 MB because job-radar needs pandas, numpy and PDF libraries; it runs for about
+40 s per search and then exits. The saver, always on, waits with ~27 MiB of memory and ~0.1 % CPU.
+
 
 ## Next steps
 
-Cloud deploy (CD) → split into services with a message queue.
+Cloud deploy (CD): the same images on AWS, a scheduler running the collector, and the remaining risks in
+[docs/SECURITY.md](docs/SECURITY.md) (authentication, managed Kafka with TLS) closed first.

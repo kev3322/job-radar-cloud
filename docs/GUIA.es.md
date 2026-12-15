@@ -9,13 +9,18 @@ en las ofertas que pasan los filtros?". Además las expone en una API REST de so
 
 | Archivo | Para qué sirve |
 |---|---|
-| `docker-compose.yml` | Levanta PostgreSQL (puerto 5433) y la API (puerto 8010) con un solo comando. |
+| `docker-compose.yml` | Levanta todo el sistema con un solo comando: base, Kafka, guardador y API. |
 | `Dockerfile` | La "receta" para armar la imagen de la API. |
-| `.dockerignore` | Qué archivos pueden entrar en la imagen (todo lo demás queda fuera). |
-| `requirements-api.txt` | Solo las librerías que la API necesita (las que se instalan en la imagen). |
+| `Dockerfile.saver` / `Dockerfile.collector` | Las recetas del guardador y del recolector. |
+| `.dockerignore` | Qué archivos pueden entrar en las imágenes (todo lo demás queda fuera). |
+| `requirements-api.txt` / `-saver.txt` / `-collector.txt` | Las librerías de cada servicio: cada imagen instala solo las suyas. |
+| `jobradar_db/collector.py` | El recolector: busca ofertas y publica un mensaje por oferta en Kafka. |
+| `jobradar_db/saver.py` | El guardador: lee los mensajes de Kafka, los revisa y los guarda en la base. |
+| `jobradar_db/messages.py` | El "contrato": cómo se escribe y se lee cada mensaje. |
+| `jobradar_db/search.py` | La búsqueda con job-radar (la usan `save_jobs.py` y el recolector). |
 | `db/schema.sql` | Crea las 3 tablas. Se ejecuta solo la primera vez que arranca la base. |
 | `db/migrations/` | Cambios para bases creadas antes de un cambio en `schema.sql`. |
-| `jobradar_db/store.py` | La función `save_jobs`: guarda cada oferta y sus habilidades. |
+| `jobradar_db/store.py` | Guarda cada oferta y sus habilidades (`save_jobs` con objetos de job-radar, `save_rows` con datos simples). |
 | `jobradar_db/api.py` | La API con FastAPI. |
 | `save_jobs.py` | Busca ofertas con job-radar y las guarda con `save_jobs`. |
 | `run_query.py` | Ejecuta un archivo `.sql` y muestra el resultado como tabla. |
@@ -121,6 +126,63 @@ Para editar la API con recarga automática, se detiene el contenedor (`docker co
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image --severity HIGH,CRITICAL job-radar-cloud-api
 ```
 
+## Paso 6: la cola (Kafka) y los servicios
+
+Antes, `save_jobs.py` hacía todo junto: buscar y guardar. Ahora hay dos programas separados que se pasan
+las ofertas por una **cola**, como una cocina y unos meseros con una ventanilla de pedidos en medio:
+
+```
+recolector ──► Kafka (jobs.raw) ──► guardador ──► PostgreSQL ──► API
+                    │
+                    └── mensajes que no cumplen el contrato ──► jobs.dlq
+```
+
+Conceptos:
+- **Kafka:** guarda mensajes, como una oficina de correos. **Topic:** una casilla con nombre (`jobs.raw`).
+  **Partición:** un cajón dentro del topic, para repartir el trabajo (aquí hay 1).
+- **Productor:** quien deja mensajes (el recolector). **Consumidor:** quien los lee (el guardador).
+- **Grupo de consumidores:** Kafka recuerda hasta dónde leyó cada grupo, como un marcador de libro. Si el
+  guardador se apaga, al volver sigue donde se quedó. **Lag** = mensajes que el grupo aún no leyó.
+- **Commit:** avisarle a Kafka "ya leí hasta aquí". El guardador lo hace **después** de guardar el lote en
+  la base: si se cae en medio, relee ese lote ("al menos una vez"). Guardar dos veces no duplica nada
+  gracias al upsert.
+- **Contrato del mensaje:** el formato que el recolector y el guardador acordaron (`messages.py`). Clave =
+  `job_key`; valor = JSON con versión (`"v": 1`). El guardador no necesita job-radar.
+- **Mensaje venenoso y cola de rechazados (`jobs.dlq`):** un mensaje que no cumple el contrato se copia a
+  `jobs.dlq` con el motivo (cabecera `error`) y no detiene a los demás.
+- **Un mensaje es entrada no confiable:** el guardador revisa cada campo antes de guardarlo (tipos, puntaje
+  de 0 a 100, sin bytes NUL, enlaces seguros), igual que la API revisa cada petición.
+- **Latido (heartbeat):** el guardador no tiene página web; en cada vuelta escribe la hora en
+  `/tmp/heartbeat`, y el healthcheck de Docker revisa que sea reciente.
+
+Uso diario:
+```
+docker compose up -d --build --wait     # base, Kafka (+ crea los topics), guardador y API
+docker compose run --rm collector       # buscar ofertas: el guardador las guarda solo
+docker compose --profile tools up -d    # página de Kafka en http://127.0.0.1:8080
+docker compose logs -f saver            # ver los lotes que guarda el guardador (Ctrl+C para salir)
+```
+
+Por qué cada servicio va así:
+- **`kafka-init`** crea `jobs.raw` y `jobs.dlq` y termina. La creación automática de topics está apagada:
+  un error de tipeo no crea un topic nuevo por accidente, y una PC nueva o el CI tienen exactamente los
+  mismos topics.
+- **El recolector** está en el perfil `collect`: `docker compose up` no lo arranca, así levantar el sistema
+  nunca consulta las bolsas de empleo sin querer. En la nube, un programador de tareas lo correrá cada
+  cierto tiempo.
+- **La página de Kafka** está en el perfil `tools`: es solo para mirar, no tiene login y nunca se publica.
+
+Sin Docker (para desarrollar), con Kafka en `127.0.0.1:9094`:
+```
+python -m jobradar_db.collector -v
+python -m jobradar_db.saver --once -v      # --once: termina cuando no hay mensajes nuevos
+```
+
+Revisar un grupo y su lag por CLI:
+```
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group jobradar-saver
+```
+
 ## Seguridad: OWASP API Top 10
 
 El reporte completo está en `docs/SECURITY.md`. En resumen:
@@ -166,13 +228,17 @@ Al cerrar cada paso se ejecutan estas revisiones. El CI las repite en cada `git 
 | Linter | `ruff check .` | Errores probables, imports, estilo y reglas de seguridad (bandit) |
 | Cobertura | `pytest --cov` | Qué porcentaje del código ejecutan los tests. Hoy: 100 %. Si baja de 95 %, el CI falla |
 | Librerías | `pip-audit` | Si alguna dependencia tiene vulnerabilidades conocidas (CVE) |
-| Contenedor | `tests/test_container.py` + Trivy en el CI | Que no se pierda la configuración segura y que la imagen no tenga CVE con parche |
+| Contenedores | `tests/test_container.py` + Trivy en el CI | Que no se pierda la configuración segura y que ninguna imagen tenga CVE con parche |
 
-Las herramientas se instalan con `pip install -r requirements-dev.txt`. `requirements.txt` solo tiene lo
-necesario para ejecutar la aplicación, y `requirements-api.txt` solo lo que necesita la API.
+Las herramientas se instalan con `pip install -r requirements-dev.txt`. `requirements.txt` junta lo
+necesario para ejecutar todo fuera de Docker; cada `requirements-*.txt` es solo lo de un servicio.
 
-El CI tiene dos trabajos que corren en paralelo: `test` (ruff, tests, cobertura, pip-audit) y `container`
-(construye la imagen, levanta todo con `docker compose up --wait`, llama a la API y escanea con Trivy).
+El CI tiene dos trabajos que corren en paralelo:
+- `test`: ruff, tests (con PostgreSQL y Kafka de verdad), cobertura y pip-audit. `REQUIRE_DB` y
+  `REQUIRE_KAFKA` hacen que, si falta uno de los dos, el CI falle en vez de saltarse tests (nada de falsos
+  verdes).
+- `container`: construye las 3 imágenes, levanta el sistema con `docker compose up --wait`, mete un mensaje
+  en Kafka y espera verlo en la API (prueba de punta a punta), y escanea cada imagen con Trivy.
 
 ## Green code
 
@@ -193,6 +259,13 @@ una opinión, por eso cada cambio se midió antes y después:
    (69,5 MB comprimida). Las actualizaciones de seguridad de Debian suman ~40 MB; se dejan a propósito.
    La API en el contenedor rinde lo mismo que fuera de Docker (las dos ~500 peticiones por segundo,
    medidas una tras otra) y usa ~48 MiB de memoria. Para ver el tamaño: `docker image ls job-radar-cloud-api`.
+6. **Guardar en lotes de 500:** con 1.424 ofertas reales, guardar oferta por oferta (una transacción cada
+   una) tardó **8,49 s**; en lotes de 500, **3,87 s** (2,2 veces más rápido, mediana de 3 mediciones).
+7. **Compresión zstd en Kafka:** los 2.849 mensajes (~1,7 MB de JSON) ocupan **247 KB** en disco, unas 7
+   veces menos.
+8. **Cada imagen con solo lo suyo:** guardador **258 MB** (sin job-radar), API 284 MB. El recolector pesa
+   610 MB porque job-radar necesita pandas, numpy y librerías de PDF, pero solo corre ~40 s por búsqueda y
+   se apaga. El guardador, siempre encendido, espera con ~27 MiB de memoria y ~0,1 % de CPU.
 
 Para medir:
 ```
@@ -207,5 +280,10 @@ Y para ver el plan de una consulta en PostgreSQL: anteponer `EXPLAIN ANALYZE` (p
 - "port is already allocated" en el 8010: la API está corriendo también con `uvicorn` fuera de Docker.
   Detener uno de los dos (`docker compose stop api` o cerrar el `uvicorn`).
 - La API no arranca en Docker: `docker compose logs api`.
+- El guardador no guarda: `docker compose logs saver`. Si dice que un mensaje fue "rejected", está en
+  `jobs.dlq` con el motivo en la cabecera `error` (verlo en http://127.0.0.1:8080).
+- El recolector dice "Topic 'jobs.raw' not found": Kafka está apagado o faltó `kafka-init`
+  (`docker compose up -d --wait` lo corre).
+- Las líneas `[error][cds]` en los logs de Kafka son avisos de Java, no errores de Kafka.
 - Para empezar con la base vacía: `docker compose down -v` (borra los datos guardados) y luego
   `docker compose up -d`.

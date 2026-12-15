@@ -54,28 +54,50 @@ no feature it could attack today; it is re-checked whenever such a feature is ad
 | **Mass assignment** | Not applicable | No endpoint accepts a request body |
 | **Resource exhaustion** | Fixed | F1 and F5; bounded inputs and page size |
 
-## Container (Dockerfile + docker-compose.yml)
+## Containers (Dockerfiles + docker-compose.yml)
 
-Checked on the running container on 2026-12-11. Every row has a regression test in
+Checked on the running containers on 2026-12-11 (API) and 2026-12-15 (saver and collector, same rules). Every row has a regression test in
 [`tests/test_container.py`](../tests/test_container.py), and the CI `container` job builds, starts and scans
 the image on every push.
 
 | Check | Result | How |
 |---|---|---|
-| Known vulnerabilities (OWASP A06) | **Fixed: 0 HIGH/CRITICAL with a published fix** | Trivy 0.77. First scan: 5 HIGH in Python packages (`urllib3`, `msgpack`, `setuptools` vendored inside `pip`) and 9 Debian packages with fixes (`openssl`, `libc6`, `libzstd`). Fixed by removing `pip` after installing and applying Debian security updates. 47 HIGH remain in Debian packages (`util-linux`, `ncurses`, `systemd` libraries...) with **no fix published yet**; CI uses `--ignore-unfixed` and fails as soon as a fix exists and the image lacks it |
-| Secrets in the image | None | Trivy secret scanner; `.dockerignore` is an allowlist (only `requirements-api.txt`, `api.py`, `__init__.py`), so `.env`, `.git`, `.venv` and `data/` never reach the build |
-| Runs as root | No | `USER app` (uid 10001); `id` inside the container and in CI |
+| Known vulnerabilities (OWASP A06) | **Fixed: 0 HIGH/CRITICAL with a published fix** | Trivy 0.77. First scan: 5 HIGH in Python packages (`urllib3`, `msgpack`, `setuptools` vendored inside `pip`) and 9 Debian packages with fixes (`openssl`, `libc6`, `libzstd`). Fixed by removing `pip` after installing and applying Debian security updates. On 2026-12-15 all three images (`api`, `saver`, `collector`) have 0 fixable; 48 HIGH remain in Debian packages (`util-linux`, `ncurses`, `systemd` libraries...) with **no fix published yet**; CI uses `--ignore-unfixed` and fails as soon as a fix exists and the image lacks it |
+| Secrets in the image | None | Trivy secret scanner; `.dockerignore` is an allowlist (only the three `requirements-*.txt` and `jobradar_db/*.py`), and each image copies only the modules it runs, so `.env`, `.git`, `.venv` and `data/` never reach the build |
+| Runs as root | No | `USER app` (uid 10001) in all three images; `id` inside the containers and in CI |
 | Writable filesystem | No | `read_only: true`; writing to `/app` fails, only `/tmp` (in memory) is writable |
 | Linux capabilities / privilege escalation | None | `cap_drop: [ALL]` (`CapEff` = 0) and `no-new-privileges` (`NoNewPrivs` = 1) |
 | Network exposure | Local only | Both ports published on `127.0.0.1`; inside Docker the API reaches the database by service name |
 | Server banner (R3) | Hidden | No `server` header in responses |
-| Attack surface | Reduced | No job-radar, pandas, numpy, git, `pip` or uvicorn dev extras (auto-reload, websockets) in the image |
+| Attack surface | Reduced | Each image has only its own dependencies: the API and saver have no job-radar, pandas or numpy; the collector has no database driver; none has `git` (the collector uses it only in its build stage), `pip` or uvicorn dev extras. `config.yaml` and `profile.yaml` are mounted read-only, not baked in |
 
 ```bash
 docker compose up -d --build --wait
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \
   image --scanners vuln,secret --severity HIGH,CRITICAL job-radar-cloud-api
 ```
+
+## Message queue and services (Kafka, collector, saver)
+
+The saver treats every Kafka message as **untrusted input**, like an API request: anyone able to write to
+the topic could send anything. Each class was tested (`tests/test_saver.py`) or ruled out:
+
+| Risk | Result | How / why |
+|---|---|---|
+| **Malformed / poison message** (blocks the consumer forever) | Not vulnerable | Every field is checked (type, range, list, no NUL); a message that breaks the contract is copied to the dead-letter topic `jobs.dlq` with the reason and its origin, and the batch goes on. If the database still rejects a row, the batch is retried row by row and only that row goes to `jobs.dlq` |
+| **SQL injection through a message** | Not vulnerable | Same bound parameters as the rest of the project; payloads in `title`, `company` and skill names are stored as plain text (tested) |
+| **Stored XSS through a message** | Not vulnerable | Scripts stay inert text in JSON responses (CSP + `nosniff`); `javascript:` and `data:` links are dropped again by the saver (defense in depth for F4, tested) |
+| **NUL byte through a message** (F2 again) | Not vulnerable | Rejected to `jobs.dlq` before reaching PostgreSQL (tested) |
+| **Lost messages** | Not vulnerable | Producer with `acks=all` and idempotence; the saver commits its position only after the batch is in PostgreSQL ("at least once"); a database outage stops the saver without committing, so the batch is read again. Saving twice is harmless (upsert, tested) |
+| **Duplicated messages** | Not vulnerable | Idempotent producer; and an upsert by `job_key` makes a re-read batch change nothing (tested) |
+| **Resource exhaustion** | Bounded | Batches of at most 500 messages; Kafka's default 1 MB message limit; Kafka heap capped at 512 MB |
+| **Topic typos / unexpected topics** | Not possible | Automatic topic creation is off; `kafka-init` creates exactly `jobs.raw` and `jobs.dlq` |
+| **SSRF from the collector** | Not applicable | It only calls the job boards job-radar knows, built from the local, read-only `config.yaml`; no URL comes from a message or a user |
+| **Kafka without authentication** | Risk accepted locally (R6) | Plain-text Kafka, reachable only on `127.0.0.1:9094` and inside the Docker network |
+| **Kafka web page without login** | Risk accepted locally (R7) | Off by default (`tools` profile), bound to `127.0.0.1:8080` |
+
+`jobs.dlq` holds the original, unchanged bytes of each rejected message: whoever reads it must treat them as
+data too.
 
 ## Findings
 
@@ -131,3 +153,5 @@ user B's objects, on every method.
 | R3 | `server: uvicorn` banner (API8) | **Closed**: the container's command has `--no-server-header` (checked by `tests/test_container.py`) |
 | R4 | `/docs` public | Disable or protect in production |
 | R5 | Local database password `jobradar` | Only for local Docker; use a secret manager in the cloud |
+| R6 | Kafka without authentication or TLS | Only for local Docker; in the cloud, a managed Kafka (or queue) with TLS and per-service credentials: the collector may only write `jobs.raw`, the saver only read it and write `jobs.dlq` |
+| R7 | Kafka web page without login | Debug tool only; never deploy it, or put it behind a login |
