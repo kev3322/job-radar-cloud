@@ -2,7 +2,8 @@
 
 Security assessment of this project's API against the **OWASP API Security Top 10 (2023)**.
 
-- **Target:** `jobradar_db/api.py` v0.2.0 (FastAPI + PostgreSQL), run locally on `127.0.0.1:8010`
+- **Target:** `jobradar_db/api.py` v0.2.0 (FastAPI + PostgreSQL), run locally on `127.0.0.1:8010`; since
+  2026-12-21 also deployed on AWS (see "Cloud deployment")
 - **Date:** 2026-12-11
 - **Method:** manual testing with hostile inputs (curl), sqlmap (`--level=5 --risk=3`), schema-based fuzzing with
   [Schemathesis](https://schemathesis.io) from the OpenAPI spec, and code review. Every finding has a
@@ -99,6 +100,31 @@ the topic could send anything. Each class was tested (`tests/test_saver.py`) or 
 `jobs.dlq` holds the original, unchanged bytes of each rejected message: whoever reads it must treat them as
 data too.
 
+## Cloud deployment (AWS: EC2, IAM, GitHub Actions)
+
+The API and its database run on one EC2 instance (`t4g.micro`, Amazon Linux 2023) built by Terraform
+([`infra/aws`](../infra/aws)) and its first-boot script ([`deploy/aws/user-data.sh`](../deploy/aws/user-data.sh)).
+Checked on the running instance on 2026-12-21, from the allowed IP and from inside AWS. The Terraform code
+and the scripts are checked in CI on every push (`infra` job).
+
+| Attack class / risk | Result | How |
+|---|---|---|
+| **Exposed ports** | Only the API | Security group: inbound TCP 8010 from one `/32` address, nothing else. From the allowed IP, ports 22, 80, 443 and 5432 are closed and 8010 is open. Terraform refuses `0.0.0.0/0` for that rule (variable validation) |
+| **Access from any other address** | Blocked | A request to the API from another address (the instance's own public IP, from inside AWS) times out |
+| **SSH brute force / stolen keys** | Not applicable | No key pair, port 22 never opened, and the SSH server is turned off (`sshd` inactive). Administration goes through Session Manager, authenticated by IAM and logged by AWS |
+| **Database reachable from outside** | No | PostgreSQL publishes no port (0 listeners on 5432 on the host); only the API container reaches it on a private Docker network |
+| **Default or leaked database password** (R5) | Closed | A random 48-character password is generated on the instance at first boot, stored in `/root` with mode `600`; it is not in Git, Terraform state or user data |
+| **SSRF to the instance metadata service** (OWASP API7, cloud) | Not vulnerable | IMDSv2 only: a request without a token gets `401`. Hop limit `1`: from inside the API container, even the token request times out, so a future SSRF in the API could not steal the instance's credentials |
+| **Over-privileged instance** | No | Its role has one AWS-managed policy, `AmazonSSMManagedInstanceCore`; the "default AWS service access" option was left off |
+| **Unencrypted disk** | No | Root volume encrypted (gp3, AWS-managed key), deleted with the instance |
+| **Unrestricted outbound traffic** (Trivy AWS-0104) | Restricted to HTTPS | Outbound only TCP 443 (packages, GitHub, Docker Hub, Session Manager); plain HTTP from the instance is blocked (tested). The destination stays `0.0.0.0/0` because those services have no fixed address list; Trivy's rule is ignored for that one resource, with the reason in `main.tf` |
+| **Stored cloud credentials** | None | Locally, `aws login` gives temporary credentials (rotated every 15 minutes, 12-hour session). In GitHub, the deploy job gets credentials through OIDC for one run: no AWS keys exist in GitHub or on the PC |
+| **Deploy role abuse** | Bounded | `jobradar-github-deploy` can be assumed only by workflows of this repository running for `refs/heads/main` (not forks, pull requests or other branches), and may only send the `AWS-RunShellScript` document to this one instance and read the result |
+| **Misconfigured infrastructure code** | 0 findings | Trivy 0.77 `config` scan of `infra/` at all severities, `terraform validate` and `terraform fmt`; ShellCheck on the instance scripts. All in CI |
+| **Forgotten resources / surprise costs** | Controlled | Every resource is tagged `Project=job-radar-cloud` and removed by `terraform destroy`; a monthly AWS Budget (USD 15, three e-mail alerts) lives outside Terraform on purpose, so it keeps watching after a destroy |
+
+The API code did not change in this step: the web attack classes above and their regression tests still apply.
+
 ## Findings
 
 ### F1 · Huge `offset` crashes the request (500) · Low · API4 · Fixed
@@ -144,14 +170,17 @@ It becomes relevant as soon as the API stores something per person (for example,
 status for each job). That feature will come with authentication and BOLA tests: user A must get `404` for
 user B's objects, on every method.
 
-## Remaining risks (before deploying to the cloud)
+## Remaining risks
 
 | # | Risk | Plan |
 |---|---|---|
-| R1 | No authentication (API2) | API key or JWT before exposing it; keep `/health` public |
-| R2 | No rate limiting (API4) | Rate limit at the gateway or with middleware (a connection pool is already in place) |
+| R1 | No authentication (API2) | **Mitigated in the cloud** by the network: only one IP address reaches the API. Before opening it wider: API key or JWT, keeping `/health` public |
+| R2 | No rate limiting (API4) | **Mitigated** by the one-address rule. Before opening it wider: rate limit at a gateway or with middleware |
 | R3 | `server: uvicorn` banner (API8) | **Closed**: the container's command has `--no-server-header` (checked by `tests/test_container.py`) |
-| R4 | `/docs` public | Disable or protect in production |
-| R5 | Local database password `jobradar` | Only for local Docker; use a secret manager in the cloud |
+| R4 | `/docs` public | Reachable only from the allowed address; disable or protect it before opening the API wider |
+| R5 | Local database password `jobradar` | Only for local Docker. **Closed in the cloud**: random password generated on the instance |
 | R6 | Kafka without authentication or TLS | Only for local Docker; in the cloud, a managed Kafka (or queue) with TLS and per-service credentials: the collector may only write `jobs.raw`, the saver only read it and write `jobs.dlq` |
 | R7 | Kafka web page without login | Debug tool only; never deploy it, or put it behind a login |
+| R8 | Plain HTTP between the client and AWS (no TLS) | Accepted: the data are public job postings and there are no credentials in transit. Before opening it wider: HTTPS (a domain and a certificate, for example a reverse proxy with Let's Encrypt) |
+| R9 | The allowed address is a home connection that can change | If the API stops answering, run `terraform apply` with the new `/32`. Never widen it to `0.0.0.0/0` (Terraform refuses) |
+| R10 | Single instance: no backups, no high availability | Accepted for a demo. The data can be reloaded from a local `pg_dump`; a real service would use RDS with automated backups |

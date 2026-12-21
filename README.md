@@ -18,6 +18,9 @@ collector ──► Kafka topic jobs.raw ──► saver ──► PostgreSQL �
 If the saver is down, jobs wait in Kafka and nothing is lost. `save_jobs.py` still does both steps in one
 process, without Kafka.
 
+The API and its database are also deployed on **AWS** (EC2), built with **Terraform** and updated by
+**GitHub Actions** on every push to `main` (see [Deploy to AWS](#deploy-to-aws)).
+
 ## Run it
 
 Requirements: Docker Desktop (and Python 3.10+ to collect jobs or develop).
@@ -165,8 +168,65 @@ Debian security updates the base image did not have yet; that cost is kept on pu
 The collector image is 610 MB because job-radar needs pandas, numpy and PDF libraries; it runs for about
 40 s per search and then exits. The saver, always on, waits with ~27 MiB of memory and ~0.1 % CPU.
 
+On AWS (`t4g.micro`, us-east-2), measured on 2026-12-21:
+
+| Measure | Result |
+|---|---|
+| `terraform apply` from nothing (7 resources) | 28 s |
+| Instance created → API answers `/health` (first boot builds the image) | ~2 min |
+| Response time from Peru (20 requests, median / p90) | `/health` 224 / 233 ms, `/jobs?limit=20` 231 / 242 ms (almost all network distance) |
+| Memory used on the instance (PostgreSQL + API) | 312 MiB of 910 MiB |
+| Disk used | 3.8 GiB of 8 GiB; each deploy prunes old image layers |
+| Cost (credits) | ~USD 0.014 per hour running (instance + public IPv4 + disk), ~USD 0.02 per day stopped |
+| Arm (`t4g.micro`) instead of x86 (`t3.micro`) | USD 0.0084 vs 0.0104 per hour: ~19 % less, same 2 vCPU / 1 GiB |
+
+
+## Deploy to AWS
+
+```
+git push (main) ──► GitHub Actions: tests, containers, infra checks ──► deploy job
+                                                                          │ OIDC token, no stored keys
+                                                                          ▼
+                     EC2 t4g.micro (Amazon Linux 2023, arm64) ◄── Session Manager: git fetch + rebuild API
+                     ├─ api      :8010  ◄── only one allowed IP (security group)
+                     └─ db       PostgreSQL 17, no published port, random password
+```
+
+Everything is in [`infra/aws`](infra/aws) (Terraform) and [`deploy/aws`](deploy/aws) (the instance scripts):
+
+| Piece | What it does |
+|---|---|
+| `aws_instance.api` | One `t4g.micro` (arm64, about 20 % cheaper than the x86 `t3.micro`), encrypted 8 GiB disk, IMDSv2 only with a hop limit of 1 |
+| `aws_security_group.api` | Inbound TCP 8010 from one `/32` address; outbound HTTPS only. No SSH |
+| `aws_iam_role.instance` | Lets the instance register with Session Manager, nothing else |
+| `aws_iam_role.deploy` + OIDC provider | Lets the `deploy` job of this repository's `main` branch run commands on that one instance |
+| `deploy/aws/user-data.sh` | First boot: swap, Docker, Git, the repository, a random database password, PostgreSQL, then the API |
+| `deploy/aws/deploy-api.sh` | Builds the API image, restarts only the API container and waits for `/health`; the database is not touched |
+
+Requirements: AWS CLI 2.32+ (signed in with `aws login`: temporary credentials, no access keys) and
+Terraform 1.10+.
+
+```bash
+cd infra/aws
+terraform init
+terraform apply -var 'allowed_cidr=203.0.113.10/32'     # the only address allowed to call the API
+terraform output api_url
+```
+
+To turn on CD, save `terraform output deploy_role_arn` as the repository variable `AWS_DEPLOY_ROLE_ARN`
+(Settings > Secrets and variables > Actions > Variables). The `deploy` job runs after `test`, `container` and
+`infra` pass on `main`; it does nothing while the instance is stopped, and is skipped when the variable is empty.
+
+To save money: stop the instance when it is not needed (the disk keeps the data; the public IP changes).
+To remove everything: `terraform destroy -var 'allowed_cidr=203.0.113.10/32'`, then delete the repository
+variable. A monthly AWS Budget with e-mail alerts is kept outside Terraform, so it survives the destroy.
+
+The database starts empty. To copy local data, take a `pg_dump --data-only` of `jobs`, `skills` and
+`job_skills`, upload it to a private S3 bucket, and load it on the instance through Session Manager with a
+presigned URL valid for 15 minutes (the instance role needs no S3 permission); then delete the bucket.
 
 ## Next steps
 
-Cloud deploy (CD): the same images on AWS, a scheduler running the collector, and the remaining risks in
-[docs/SECURITY.md](docs/SECURITY.md) (authentication, managed Kafka with TLS) closed first.
+HTTPS with a domain, authentication and rate limiting before opening the API beyond one address (see
+[docs/SECURITY.md](docs/SECURITY.md)); a scheduler running the collector in the cloud; a managed queue with TLS
+instead of local Kafka.

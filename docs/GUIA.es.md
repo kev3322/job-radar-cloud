@@ -183,6 +183,69 @@ Revisar un grupo y su lag por CLI:
 docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group jobradar-saver
 ```
 
+## Paso 5: la nube (AWS)
+
+La API y su base de datos también corren en una computadora alquilada en AWS. Todo está escrito como código:
+`infra/aws` (Terraform) y `deploy/aws` (los scripts que corren dentro de la máquina).
+
+### Las piezas, con una analogía
+
+| Pieza | Qué es | Analogía |
+|---|---|---|
+| **EC2** `t4g.micro` | Una computadora de AWS (2 vCPU Arm, 1 GB de RAM) con Amazon Linux 2023 | Un cuarto alquilado por horas |
+| **Security group** | El firewall: solo el puerto 8010 y solo desde una IP (`/32`) | El portero con una lista de un solo nombre |
+| **IAM** (roles) | Quién puede hacer qué. La máquina solo puede hablar con Session Manager | Una credencial que abre una sola puerta |
+| **Session Manager** | Entrar a la terminal de la máquina sin SSH ni llaves, autenticado por AWS | Un intercomunicador en lugar de copiar la llave |
+| **IMDSv2, 1 salto** | El "servicio de metadatos" da los permisos de la máquina; con token y 1 salto, un contenedor no puede pedirlos | Una caja fuerte que solo abre el dueño, no sus invitados |
+| **Terraform** | Archivos que describen qué debe existir en la nube; `apply` lo crea, `destroy` lo borra todo | El plano de la casa |
+| **OIDC** (GitHub → AWS) | GitHub demuestra que el workflow es de este repo y de `main`; AWS le da permisos por un rato | Una pulsera de evento en lugar de una llave de la casa |
+| **AWS Budgets** | Alerta por correo si el gasto del mes pasa de USD 15 | La alarma del auto |
+
+### Comandos
+
+```bash
+aws login                                      # sesión temporal (12 h), sin claves guardadas
+cd infra/aws
+terraform init                                 # descarga el "traductor" de AWS (provider)
+terraform plan  -var 'allowed_cidr=IP/32'      # ensayo: muestra qué cambiaría, no toca nada
+terraform apply -var 'allowed_cidr=IP/32'      # lo hace (pide confirmación)
+terraform output api_url                       # la dirección de /docs
+terraform destroy -var 'allowed_cidr=IP/32'    # borra todo lo que Terraform creó
+```
+
+`IP` es la dirección pública de la conexión que va a usar la API (por ejemplo, la que muestra
+`curl https://checkip.amazonaws.com`). Si esa IP cambia, la API "deja de responder": se arregla con otro
+`terraform apply` con la IP nueva. Terraform no acepta `0.0.0.0/0` (todo internet).
+
+### Despliegue automático (CD)
+
+Cada `git push` a `main` corre los tests, los contenedores y las revisiones de infraestructura. Si todo pasa,
+el job `deploy`:
+
+1. Pide a GitHub un token OIDC y lo cambia en AWS por permisos del rol `jobradar-github-deploy`.
+2. Busca la máquina por su etiqueta `Name=job-radar-cloud`. Si está apagada, no hace nada.
+3. Por Session Manager le ordena: traer ese commit (`git fetch` + `reset`) y correr `deploy/aws/deploy-api.sh`.
+4. El script construye la imagen nueva **antes** de tocar la API (si la construcción falla, la API vieja
+   sigue), reinicia solo el contenedor `api`, espera a `/health` y borra capas viejas de imágenes.
+
+Para activarlo: guardar `terraform output deploy_role_arn` en GitHub como variable del repositorio
+`AWS_DEPLOY_ROLE_ARN` (Settings > Secrets and variables > Actions > Variables). Sin esa variable, el job se salta.
+
+### Cuidar los créditos
+
+- Prendida: ~USD 0,014 por hora (~USD 10 al mes). Apagada (*Detener instancia*): ~USD 0,02 al día, solo el disco.
+  Al prenderla otra vez, la IP pública cambia (`terraform apply` la muestra).
+- El presupuesto `job-radar-cloud-mensual` está fuera de Terraform a propósito: sigue vigilando después de
+  un `destroy`.
+- Al terminar: `terraform destroy` y borrar la variable `AWS_DEPLOY_ROLE_ARN` en GitHub.
+
+### Cargar datos en la base de la nube
+
+La base empieza vacía. Para copiar las ofertas locales: `pg_dump --data-only` de `jobs`, `skills` y
+`job_skills` → subir el archivo a un bucket **privado** de S3 → `aws s3 presign` (un enlace que vence en
+15 minutos) → en la máquina, por Session Manager: `curl` del enlace y `psql` dentro del contenedor `db` →
+borrar el bucket. La máquina no necesita permisos de S3: el enlace temporal es la única "llave".
+
 ## Seguridad: OWASP API Top 10
 
 El reporte completo está en `docs/SECURITY.md`. En resumen:
