@@ -8,3 +8,10 @@ out/
 .schemathesis/
 .coverage
 .ruff_cache/
+
+# Terraform: downloaded providers, state (real resource IDs and addresses) and variable files (own IP)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+crash.log
