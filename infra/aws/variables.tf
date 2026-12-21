@@ -26,9 +26,13 @@ variable "instance_type" {
 }
 
 variable "github_repository" {
-  description = "owner/name of the GitHub repository whose main branch may deploy."
+  description = <<-EOT
+    The repository whose main branch may deploy, as GitHub writes it in the OIDC token's "sub" claim:
+    owner@owner_id/name@repository_id. The numeric ids never change, so a deleted and re-created
+    repository (or account) with the same name gets no access.
+  EOT
   type        = string
-  default     = "kev3322/job-radar-cloud"
+  default     = "kev3322@139300181/job-radar-cloud@1492889695"
 }
 
 variable "root_volume_gib" {
