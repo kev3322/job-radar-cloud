@@ -4,6 +4,9 @@ Stores the jobs found by [job-radar](https://github.com/kev3322/job-radar) in **
 questions about the job market with **SQL**: which skills are asked for most, which ones the profile is missing,
 salaries by work mode, and which skills are growing week over week.
 
+It is set up for **applicants in Peru, of any career**: public sector (CAS, 728, 276), internships, the Ministry of
+Labour's job board, Indeed and remote jobs open to Peru. The API finds jobs by career, city and closing date.
+
 It also serves them through a read-only **REST API** built with **FastAPI**, documented with OpenAPI.
 
 Collecting and saving are two separate services connected by a **Kafka** message queue:
@@ -40,6 +43,7 @@ docker compose down                     # stop everything (add -v to also delete
 | `db` | `postgres:17` | Stores jobs and skills (`127.0.0.1:5433`) |
 | `kafka` | `apache/kafka:4.4.0` | Message queue (`127.0.0.1:9094` from this computer, `kafka:9092` between containers) |
 | `kafka-init` | `apache/kafka:4.4.0` | Creates the `jobs.raw` and `jobs.dlq` topics, then exits (automatic topic creation is off) |
+| `migrate` | `postgres:17` | Adds pending changes to the tables, then exits |
 | `saver` | `Dockerfile.saver` | Reads `jobs.raw` in batches of up to 500 and saves them; always on |
 | `collector` | `Dockerfile.collector` | Searches with job-radar and publishes one message per job; runs on demand (`collect` profile) |
 | `api` | `Dockerfile` | The read-only REST API (`127.0.0.1:8010`) |
@@ -74,6 +78,23 @@ pandas, numpy and git to install it), and the collector never talks to the datab
 `--config` and `--profile` (the collector container mounts them read-only). Saving a job again never
 duplicates it: it updates it.
 
+### Jobs in Peru
+
+| Source | What it adds |
+|---|---|
+| [Empleos Perú](https://www.empleosperu.gob.pe) | Free job board of the Ministry of Labour, every career and department |
+| [Convocatorias de Trabajo](https://www.convocatoriasdetrabajo.com) | Public sector: CAS, 728 and 276, with the degree asked for, the pay and the closing date |
+| [practicas.pe](https://www.practicas.pe) | Internships in companies and the public sector |
+| Indeed Peru, freehire | Companies |
+| Get on Board, Himalayas, Jobicy, Remotive | Remote jobs open to Peru |
+
+The example `config.yaml` and `profile.yaml` stand for many careers at once. To search for one person, leave only
+their job titles, languages and skills in `profile.yaml`, and empty `search_terms` and the `queries` lists in
+`config.yaml`. Computrabajo and Bumeran are not read: the first refuses programs (403), the second needs a browser.
+
+A database created by an older version is updated by the `migrate` service on `docker compose up`
+([db/migrations](db/migrations); every file is safe to run again).
+
 ## Message contract (topic `jobs.raw`)
 
 One message per job. **Key:** `job_key` (`source:id`), so every version of a job lands in the same partition,
@@ -90,7 +111,7 @@ and never blocks the rest.
 
 | Table | What it holds |
 |---|---|
-| `jobs` | one row per posting (`job_key` = `source:id`, unique), salary in USD/month, score, `passed_filters`, first/last seen |
+| `jobs` | one row per posting (`job_key` = `source:id`, unique), degree asked for (`study`), closing date (`closes_on`), salary in USD/month, score, `passed_filters`, first/last seen |
 | `skills` | each skill name once |
 | `job_skills` | which skills each job asks for and whether the profile has them (`has_it`) |
 
@@ -109,12 +130,20 @@ and never blocks the rest.
 | Endpoint | What it returns |
 |---|---|
 | `GET /health` | API and database are up |
-| `GET /jobs` | Jobs, best score first. Filters: `min_score`, `modality`, `country`, `skill`, `passed_only`; pages with `limit` (max 100) and `offset` |
+| `GET /jobs` | Jobs still open, best score first. Filters: `q` (career or job title, repeatable), `location` (city or department, repeatable), `open_only`, `min_score`, `modality`, `country`, `skill`, `passed_only`; pages with `limit` (max 100) and `offset` |
 | `GET /jobs/{id}` | One job with its matched and missing skills (404 if it does not exist) |
 | `GET /skills/top` | Most requested skills |
 | `GET /skills/missing` | Skills the profile lacks most often in the jobs that pass the filters |
 
-Example: `GET /jobs?skill=aws&country=chile&min_score=50`
+Examples:
+
+- Accounting jobs in Arequipa: `GET /jobs?q=contador&q=contabilidad&location=arequipa`
+- Nursing jobs near Huancayo: `GET /jobs?q=enfermer&location=huancayo&location=junin` (public-sector jobs name only
+  the department)
+- `GET /jobs?skill=aws&country=chile&min_score=50`
+
+`q` looks in the title and in the degree asked for, because a public-sector title is often vague ("Especialista II").
+Accents and case do not matter.
 
 ## Security
 
@@ -161,6 +190,8 @@ Measured on 1,541 real jobs, 400 requests with 10 in parallel (`scripts/load_tes
 | Saver image: only `psycopg` + `confluent-kafka`, no job-radar | 620 MB (an image with every dependency) | 258 MB |
 | Saver: one transaction per batch of 500 instead of one per job (1,424 real jobs, median of 3) | 8.49 s (168 jobs/s) | 3.87 s (368 jobs/s) |
 | Kafka: `zstd` compression of the JSON messages (2,849 messages, ~1.7 MB of JSON) | ~1.7 MB on disk | 247 KB on disk |
+| Analysis of each job for 14 career fields: prepared word searches are reused (same scores and keywords) | 130 ms per job | 6 ms per job |
+| Search of the whole of Peru, 2,386 jobs from 9 sources | did not finish in 115 s | 58 s |
 
 The API in the container serves the same load as the API run directly on Windows (both ~500 req/s, median
 ~17 ms, measured back to back with 1,000 requests) and uses ~48 MiB of memory. The image includes ~40 MB of
@@ -202,7 +233,7 @@ Everything is in [`infra/aws`](infra/aws) (Terraform) and [`deploy/aws`](deploy/
 | `aws_iam_role.instance` | Lets the instance register with Session Manager, nothing else |
 | `aws_iam_role.deploy` + OIDC provider | Lets the `deploy` job of this repository's `main` branch run commands on that one instance |
 | `deploy/aws/user-data.sh` | First boot: swap, Docker, Git, the repository, a random database password, PostgreSQL, then the API |
-| `deploy/aws/deploy-api.sh` | Builds the API image, restarts only the API container and waits for `/health`; the database is not touched |
+| `deploy/aws/deploy-api.sh` | Builds the API image, applies pending changes to the tables, restarts only the API container and waits for `/health` |
 
 Requirements: AWS CLI 2.32+ (signed in with `aws login`: temporary credentials, no access keys) and
 Terraform 1.10+.

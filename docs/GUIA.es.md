@@ -5,6 +5,23 @@ job-radar busca ofertas de empleo y genera un PDF. Este proyecto toma esas misma
 una base de datos** (PostgreSQL), para responder preguntas con SQL, como "¿qué habilidad falta más seguido
 en las ofertas que pasan los filtros?". Además las expone en una API REST de solo lectura.
 
+**Para quién es:** para cualquier postulante del Perú, de cualquier carrera. Junta el Estado (CAS, 728 y 276),
+prácticas, la bolsa del Ministerio de Trabajo (Empleos Perú), Indeed y trabajos remotos abiertos al Perú.
+Computrabajo no está porque rechaza a los programas (responde 403), y Bumeran porque necesita un navegador.
+
+**Para buscar solo para una persona:** en `profile.yaml`, dejar solo sus puestos, idiomas y habilidades; en
+`config.yaml`, vaciar `search_terms` y borrar las listas `queries` de cada fuente. El repositorio es público: no
+subir datos personales.
+
+## Buscar por carrera y ciudad
+- Contabilidad en Arequipa: `http://127.0.0.1:8010/jobs?q=contador&q=contabilidad&location=arequipa`
+- Enfermería cerca de Huancayo: `http://127.0.0.1:8010/jobs?q=enfermer&location=huancayo&location=junin`
+
+Repetir `q` o `location` significa "cualquiera de estas". Conviene poner también el departamento, porque el Estado
+casi nunca escribe la ciudad. `q` busca en el título y en la carrera pedida (`study`): un título como "Especialista
+II" no dice nada, pero la carrera sí. Las ofertas cuya fecha de cierre (`closes_on`) ya pasó no aparecen, salvo con
+`open_only=false`.
+
 ## Los archivos
 
 | Archivo | Para qué sirve |
@@ -19,7 +36,7 @@ en las ofertas que pasan los filtros?". Además las expone en una API REST de so
 | `jobradar_db/messages.py` | El "contrato": cómo se escribe y se lee cada mensaje. |
 | `jobradar_db/search.py` | La búsqueda con job-radar (la usan `save_jobs.py` y el recolector). |
 | `db/schema.sql` | Crea las 3 tablas. Se ejecuta solo la primera vez que arranca la base. |
-| `db/migrations/` | Cambios para bases creadas antes de un cambio en `schema.sql`. |
+| `db/migrations/` | Cambios para bases creadas antes de un cambio en `schema.sql`. El servicio `migrate` los aplica solo al arrancar; repetirlos no cambia nada. |
 | `jobradar_db/store.py` | Guarda cada oferta y sus habilidades (`save_jobs` con objetos de job-radar, `save_rows` con datos simples). |
 | `jobradar_db/api.py` | La API con FastAPI. |
 | `save_jobs.py` | Busca ofertas con job-radar y las guarda con `save_jobs`. |
@@ -332,6 +349,9 @@ una opinión, por eso cada cambio se midió antes y después:
 8. **Cada imagen con solo lo suyo:** guardador **258 MB** (sin job-radar), API 284 MB. El recolector pesa
    610 MB porque job-radar necesita pandas, numpy y librerías de PDF, pero solo corre ~40 s por búsqueda y
    se apaga. El guardador, siempre encendido, espera con ~27 MiB de memoria y ~0,1 % de CPU.
+9. **Analizar cada oferta 22 veces más rápido:** con 14 carreras, cada oferta se compara con cientos de palabras, y
+   cada búsqueda se preparaba de nuevo. Ahora se reutilizan: de **130 ms a 6 ms** por oferta, con el mismo puntaje.
+   La búsqueda de todo el Perú (2.386 ofertas) antes no terminaba en 115 s; ahora tarda **58 s**.
 
 Para medir:
 ```
