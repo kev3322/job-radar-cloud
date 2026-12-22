@@ -7,7 +7,7 @@ en las ofertas que pasan los filtros?". Además las expone en una API REST de so
 
 **Para quién es:** para cualquier postulante del Perú, de cualquier carrera. Junta el Estado (CAS, 728 y 276),
 prácticas, la bolsa del Ministerio de Trabajo (Empleos Perú), Indeed y trabajos remotos abiertos al Perú.
-Computrabajo no está porque rechaza a los programas (responde 403), y Bumeran porque necesita un navegador.
+Computrabajo y Bumeran no están porque sus términos de uso prohíben leerlos con programas.
 
 **Para buscar solo para una persona:** en `profile.yaml`, dejar solo sus puestos, idiomas y habilidades; en
 `config.yaml`, vaciar `search_terms` y borrar las listas `queries` de cada fuente. El repositorio es público: no

@@ -90,7 +90,8 @@ duplicates it: it updates it.
 
 The example `config.yaml` and `profile.yaml` stand for many careers at once. To search for one person, leave only
 their job titles, languages and skills in `profile.yaml`, and empty `search_terms` and the `queries` lists in
-`config.yaml`. Computrabajo and Bumeran are not read: the first refuses programs (403), the second needs a browser.
+`config.yaml`. Computrabajo and Bumeran are not read: their terms forbid automated
+reading.
 
 A database created by an older version is updated by the `migrate` service on `docker compose up`
 ([db/migrations](db/migrations); every file is safe to run again).
