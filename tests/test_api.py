@@ -80,7 +80,7 @@ def peru_client(client, conn):
 @pytest.mark.parametrize("query, expected", [
     ("q=contabilidad", ["CAS 01: ESPECIALISTA II"]),                      # found by the degree, not the title
     ("q=ENFERMERIA", ["Enfermera UCI 100% presencial"]),                  # accents and case do not matter
-    ("q=contabilidad&q=enfermera", ["CAS 01: ESPECIALISTA II", "Enfermera UCI 100% presencial"]),  # any of them
+    ("q=contabilidad&q=enfermera", ["Enfermera UCI 100% presencial", "CAS 01: ESPECIALISTA II"]),  # any; title first
     ("location=Huancayo&location=junin", ["CAS 01: ESPECIALISTA II"]),
     ("q=enfermera&location=junin", []),
     ("q=contador", []),                                                   # closed yesterday

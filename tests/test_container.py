@@ -112,7 +112,7 @@ def test_dockerignore_is_an_allowlist():
     assert DOCKERIGNORE[0] == "*"
     allowed = {line[1:] for line in DOCKERIGNORE if line.startswith("!")}
     assert allowed == {"requirements-api.txt", "requirements-saver.txt", "requirements-collector.txt",
-                       "jobradar_db/*.py"}
+                       "jobradar_db/*.py", "jobradar_db/web.css"}
 
 
 # ---------- docker-compose.yml ----------

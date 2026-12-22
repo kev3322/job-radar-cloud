@@ -4,3 +4,4 @@
 !requirements-saver.txt
 !requirements-collector.txt
 !jobradar_db/*.py
+!jobradar_db/web.css

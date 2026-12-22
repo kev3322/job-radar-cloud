@@ -99,6 +99,8 @@ jobs:
         run: |
           curl -fsS http://127.0.0.1:8010/health
           curl -fsS "http://127.0.0.1:8010/jobs?limit=1"
+          curl -fsS http://127.0.0.1:8010/ | grep -q "Ofertas de trabajo"   # the search page and its styles are in the image
+          curl -fsS -o /dev/null http://127.0.0.1:8010/web.css
           for svc in api saver; do test "$(docker compose exec -T $svc id -u)" != "0"; done   # never root
 
       - name: End to end - a message in Kafka reaches the API through the saver

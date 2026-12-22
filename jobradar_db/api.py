@@ -1,23 +1,24 @@
 """Read-only REST API over the jobs saved by save_jobs.py.
 
     uvicorn jobradar_db.api:app --port 8010 --no-server-header
-    then open http://127.0.0.1:8010/docs
+    then open http://127.0.0.1:8010 (search page) or http://127.0.0.1:8010/docs (API)
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Literal
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
+from fastapi.responses import HTMLResponse, Response
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from jobradar_db import database_url
+from jobradar_db import database_url, web
 
 
 @asynccontextmanager
@@ -32,7 +33,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="job-radar-cloud API",
-    version="0.5.0",
+    version="0.6.0",
     description="Jobs collected by job-radar, stored in PostgreSQL. Read-only.",
     lifespan=lifespan,
 )
@@ -53,7 +54,9 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
-    if request.url.path not in DOCS_PATHS:  # Swagger UI needs scripts from a CDN; the JSON API needs nothing
+    if request.url.path == "/":  # the search page: its own stylesheet and form, never a script
+        response.headers["Content-Security-Policy"] = web.CSP
+    elif request.url.path not in DOCS_PATHS:  # Swagger UI needs scripts from a CDN; the JSON API needs nothing
         response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
     return response
 
@@ -124,19 +127,21 @@ LEFT JOIN LATERAL (
 PLAIN = "translate(lower({}), 'áéíóúüñ', 'aeiouun')"
 
 
-def _has_any(column: str, param: str) -> str:
+def _has_any(column: str, param: str, start: str = "") -> str:
     """SQL: no words given, or `column` contains at least one. strpos (not LIKE): % and _ are plain characters.
+
+    start=" " only accepts the beginning of a word: "Ica" is not in "Huancavelica".
 
     `column` and `param` are names written in this file; the words themselves travel as a parameter.
     """
     return f"""(%({param})s::text[] IS NULL OR EXISTS (
         SELECT 1 FROM unnest(%({param})s::text[]) AS w
-        WHERE strpos({PLAIN.format(column)}, {PLAIN.format("w")}) > 0))"""  # noqa: S608
+        WHERE strpos('{start}' || {PLAIN.format(column)}, '{start}' || {PLAIN.format("w")}) > 0))"""  # noqa: S608
 
 
 LIST_WHERE = f"""
     {_has_any("j.title || ' ' || j.study", "q")}
-AND {_has_any("j.location", "location")}
+AND {_has_any("translate(j.location, '(/-', '   ')", "location", start=" ")}
 AND (NOT %(open_only)s OR j.closes_on IS NULL OR j.closes_on >= (now() AT TIME ZONE 'America/Lima')::date)
 AND j.score >= %(min_score)s
 AND (%(modality)s::text IS NULL OR j.modality = %(modality)s)
@@ -148,9 +153,12 @@ AND (%(skill)s::text    IS NULL OR EXISTS (
 AND (NOT %(passed_only)s OR j.passed_filters)
 """  # noqa: S608 (only fixed names from this file are joined)
 
+# A job named "Contador" goes before one that only accepts that degree
+_ORDER = "ORDER BY {title_first} DESC, {t}.score DESC, {t}.first_seen_at DESC, {t}.id"
 LIST_JOBS = JOB_SELECT.format(
-    where=LIST_WHERE, order_limit="ORDER BY j.score DESC, j.first_seen_at DESC, j.id LIMIT %(limit)s OFFSET %(offset)s",
-) + "ORDER BY p.score DESC, p.first_seen_at DESC, p.id"
+    where=LIST_WHERE,
+    order_limit=_ORDER.format(t="j", title_first=_has_any("j.title", "q")) + " LIMIT %(limit)s OFFSET %(offset)s",
+) + _ORDER.format(t="p", title_first=_has_any("p.title", "q"))
 
 GET_JOB = JOB_SELECT.format(where="j.id = %(id)s", order_limit="")
 
@@ -181,6 +189,34 @@ def fetch_all(conn: psycopg.Connection, sql: str, params: dict) -> list[dict]:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(sql, params)
         return cur.fetchall()
+
+
+# ---------- Search page (HTML) ----------
+
+LIMA = timezone(timedelta(hours=-5))  # Peru has no daylight saving time
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def search_page(
+    puesto: str = "", lugar: str = "", modalidad: str = "",
+    pagina: int = Query(1, ge=1, le=web.MAX_PAGES),
+    conn: psycopg.Connection = Depends(get_conn),
+) -> HTMLResponse:
+    """Jobs in Peru for people: the same query as GET /jobs. Unknown choices count as "all"."""
+    job = web.clean(puesto)
+    department = lugar if lugar in web.DEPARTMENTS else ""
+    modality = modalidad if modalidad in web.MODALITIES else ""
+    jobs = fetch_all(conn, LIST_JOBS, {
+        "q": web.search_words(job), "location": web.place_words(department), "open_only": True, "min_score": 0,
+        "modality": modality or None, "country": "Peru", "skill": None, "passed_only": False,
+        "limit": web.PAGE_SIZE + 1, "offset": (pagina - 1) * web.PAGE_SIZE,  # one more: is there a next page?
+    })
+    return HTMLResponse(web.render(jobs, job, department, modality, pagina, datetime.now(LIMA).date()))
+
+
+@app.get("/web.css", include_in_schema=False)
+def stylesheet() -> Response:
+    return Response(web.CSS, media_type="text/css")
 
 
 # ---------- Endpoints ----------
@@ -214,7 +250,7 @@ def list_jobs(
     offset: int = Query(0, ge=0, le=MAX_OFFSET),
     conn: psycopg.Connection = Depends(get_conn),
 ) -> list[dict]:
-    """Jobs, best score first. Filters can be combined."""
+    """Jobs, best score first; with `q`, those that say it in the title go before. Filters can be combined."""
     return fetch_all(conn, LIST_JOBS, {
         "q": q, "location": location, "open_only": open_only,
         "min_score": min_score, "modality": modality, "country": country, "skill": skill,

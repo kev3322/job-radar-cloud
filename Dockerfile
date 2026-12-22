@@ -24,7 +24,7 @@ COPY requirements-api.txt .
 RUN pip install -r requirements-api.txt \
     && pip uninstall -y pip
 
-COPY jobradar_db/__init__.py jobradar_db/api.py jobradar_db/
+COPY jobradar_db/__init__.py jobradar_db/api.py jobradar_db/web.py jobradar_db/web.css jobradar_db/
 
 # Not root: if the API were ever compromised, the attacker gets an account with no privileges
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
