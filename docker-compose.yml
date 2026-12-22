@@ -22,6 +22,28 @@ services:
       retries: 20
     restart: unless-stopped   # comes back by itself when Docker or the computer restarts
 
+  # Brings a database created by an older version up to date, then exits (each file is safe to run again)
+  migrate:
+    image: postgres:17
+    environment:
+      PGPASSWORD: jobradar
+    volumes:
+      - ./db/migrations:/migrations:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for file in /migrations/*.sql; do
+          psql -h db -U jobradar -d jobradar -q -v ON_ERROR_STOP=1 -f "$$file" > /dev/null || exit 1
+        done
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
   api:
     build: .
     environment:
@@ -30,8 +52,8 @@ services:
     ports:
       - "127.0.0.1:8010:8010"   # only this computer can reach the API
     depends_on:
-      db:
-        condition: service_healthy   # start only once PostgreSQL accepts connections
+      migrate:
+        condition: service_completed_successfully   # PostgreSQL is up and its tables are up to date
     read_only: true                  # the API never writes files; a compromised one cannot either
     tmpfs:
       - /tmp
@@ -101,8 +123,8 @@ services:
       DATABASE_URL: postgresql://jobradar:jobradar@db:5432/jobradar
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       kafka-init:
         condition: service_completed_successfully   # the topics exist
     read_only: true

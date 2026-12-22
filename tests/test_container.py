@@ -147,10 +147,18 @@ def test_always_on_services_come_back_by_themselves(service):
 
 
 def test_start_order():
-    assert API["depends_on"]["db"]["condition"] == "service_healthy"
-    assert SERVICES["saver"]["depends_on"] == {"db": {"condition": "service_healthy"},
+    assert SERVICES["migrate"]["depends_on"]["db"]["condition"] == "service_healthy"
+    assert API["depends_on"]["migrate"]["condition"] == "service_completed_successfully"  # tables up to date
+    assert SERVICES["saver"]["depends_on"] == {"migrate": {"condition": "service_completed_successfully"},
                                                "kafka-init": {"condition": "service_completed_successfully"}}
     assert SERVICES["kafka-init"]["depends_on"]["kafka"]["condition"] == "service_healthy"
+
+
+def test_a_failed_migration_stops_the_start():
+    script = SERVICES["migrate"]["command"][0]
+    assert "ON_ERROR_STOP=1" in script and "|| exit 1" in script
+    deploy = (ROOT / "deploy" / "aws" / "deploy-api.sh").read_text(encoding="utf-8")
+    assert deploy.index("docker build") < deploy.index("db/migrations/*.sql") < deploy.index("docker rm -f api")
 
 
 def test_topics_are_created_on_purpose():

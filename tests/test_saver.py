@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import psycopg
 import pytest
@@ -380,3 +380,21 @@ def test_script_in_a_message_is_kept_as_data_and_its_link_dropped(conn):
     saver.handle_batch(conn, [edited(title="<script>alert(1)</script>", url="data:text/html,<script>x</script>")],
                        FakeDLQ())
     assert conn.execute("SELECT title, url FROM jobs").fetchone() == ("<script>alert(1)</script>", "")
+
+
+# ---------- Degree and deadline ----------
+
+def test_degree_and_deadline_travel_in_the_message():
+    row = saver.parse(good(study="Titulado en Contabilidad", closes_on=date(2026, 12, 31)))
+    assert (row["study"], row["closes_on"]) == ("Titulado en Contabilidad", date(2026, 12, 31))
+
+
+def test_messages_written_before_those_fields_are_still_read():
+    row = saver.parse(edited(study=REMOVE, closes_on=REMOVE))
+    assert (row["study"], row["closes_on"]) == ("", None)
+
+
+@pytest.mark.parametrize("changes", [{"closes_on": "soon"}, {"closes_on": 5}, {"study": ["x"]}, {"study": "a\x00b"}])
+def test_bad_degree_or_deadline_is_rejected(changes):
+    with pytest.raises(ValueError):
+        saver.parse(edited(**changes))

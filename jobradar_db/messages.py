@@ -8,7 +8,7 @@ partition and is read in order. Value = UTF-8 JSON with the job already converte
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 
 from jobradar_db.store import job_row
@@ -28,6 +28,7 @@ def to_message(job: Job, passed: bool, fx_to_usd: dict[str, float] | None) -> tu
         "v": SCHEMA_VERSION,
         **row,
         "posted_at": posted.isoformat() if isinstance(posted, datetime) else None,
+        "closes_on": row["closes_on"].isoformat() if row["closes_on"] else None,
         "matched_skills": list(dict.fromkeys(s for s in job.matched_skills if s)),
         "missing_skills": list(dict.fromkeys(s for s in job.missing_skills if s)),
     }
@@ -35,10 +36,13 @@ def to_message(job: Job, passed: bool, fx_to_usd: dict[str, float] | None) -> tu
 
 
 def from_message(value: bytes) -> dict:
-    """The job dict back from a message value (posted_at as datetime again)."""
+    """The job dict back from a message value (posted_at and closes_on as dates again)."""
     data = json.loads(value)
     if data.get("v") != SCHEMA_VERSION:
         raise ValueError(f"unsupported message version: {data.get('v')!r}")
     if data["posted_at"]:
         data["posted_at"] = datetime.fromisoformat(data["posted_at"])
+    # Added later without a new version: messages already waiting in the topic do not have them
+    data["study"] = data.get("study") or ""
+    data["closes_on"] = date.fromisoformat(data["closes_on"]) if data.get("closes_on") else None
     return data

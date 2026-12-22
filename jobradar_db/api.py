@@ -8,14 +8,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
-from datetime import datetime
-from typing import Literal
+from datetime import date, datetime
+from typing import Annotated, Literal
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from jobradar_db import database_url
 
@@ -32,7 +32,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="job-radar-cloud API",
-    version="0.4.0",
+    version="0.5.0",
     description="Jobs collected by job-radar, stored in PostgreSQL. Read-only.",
     lifespan=lifespan,
 )
@@ -42,6 +42,7 @@ MAX_PAGE = 100
 MAX_OFFSET = 10_000                 # deep pages are slow in SQL and nobody needs them
 MAX_ID = 2**63 - 1                  # PostgreSQL BIGINT
 TEXT_PATTERN = r"^[^\x00-\x1f\x7f]*$"  # no NUL or control characters (PostgreSQL rejects NUL -> 500)
+MAX_WORDS = 5                       # words per repeated filter (q, location)
 DOCS_PATHS = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
 
 
@@ -64,8 +65,11 @@ class JobOut(BaseModel):
     title: str
     company: str
     url: str
+    location: str
     modality: str
     countries: list[str]
+    study: str
+    closes_on: date | None
     score: int
     passed_filters: bool
     salary_usd_month_min: float | None
@@ -96,7 +100,8 @@ def get_conn(request: Request) -> Iterator[psycopg.Connection]:
 # proportional to the whole table on every request.
 JOB_SELECT = """
 WITH page AS (
-    SELECT j.id, j.title, j.company, j.url, j.modality, j.countries, j.score, j.passed_filters,
+    SELECT j.id, j.title, j.company, j.url, j.location, j.modality, j.countries, j.study, j.closes_on,
+           j.score, j.passed_filters,
            j.salary_usd_month_min, j.salary_usd_month_max, j.first_seen_at
     FROM jobs AS j
     WHERE {where}
@@ -115,8 +120,25 @@ LEFT JOIN LATERAL (
 ) AS sk ON TRUE
 """
 
-LIST_WHERE = """
-    j.score >= %(min_score)s
+# "Enfermería" and "enfermeria" are the same word for whoever searches
+PLAIN = "translate(lower({}), 'áéíóúüñ', 'aeiouun')"
+
+
+def _has_any(column: str, param: str) -> str:
+    """SQL: no words given, or `column` contains at least one. strpos (not LIKE): % and _ are plain characters.
+
+    `column` and `param` are names written in this file; the words themselves travel as a parameter.
+    """
+    return f"""(%({param})s::text[] IS NULL OR EXISTS (
+        SELECT 1 FROM unnest(%({param})s::text[]) AS w
+        WHERE strpos({PLAIN.format(column)}, {PLAIN.format("w")}) > 0))"""  # noqa: S608
+
+
+LIST_WHERE = f"""
+    {_has_any("j.title || ' ' || j.study", "q")}
+AND {_has_any("j.location", "location")}
+AND (NOT %(open_only)s OR j.closes_on IS NULL OR j.closes_on >= (now() AT TIME ZONE 'America/Lima')::date)
+AND j.score >= %(min_score)s
 AND (%(modality)s::text IS NULL OR j.modality = %(modality)s)
 AND (%(country)s::text  IS NULL OR EXISTS (
         SELECT 1 FROM unnest(j.countries) AS c WHERE lower(c) = lower(%(country)s)))
@@ -124,7 +146,7 @@ AND (%(skill)s::text    IS NULL OR EXISTS (
         SELECT 1 FROM job_skills AS js2 JOIN skills AS s2 ON s2.id = js2.skill_id
         WHERE js2.job_id = j.id AND lower(s2.name) = lower(%(skill)s)))
 AND (NOT %(passed_only)s OR j.passed_filters)
-"""
+"""  # noqa: S608 (only fixed names from this file are joined)
 
 LIST_JOBS = JOB_SELECT.format(
     where=LIST_WHERE, order_limit="ORDER BY j.score DESC, j.first_seen_at DESC, j.id LIMIT %(limit)s OFFSET %(offset)s",
@@ -163,6 +185,8 @@ def fetch_all(conn: psycopg.Connection, sql: str, params: dict) -> list[dict]:
 
 # ---------- Endpoints ----------
 
+Word = Annotated[str, Field(min_length=2, max_length=80, pattern=TEXT_PATTERN)]
+
 @app.get("/health", tags=["status"])
 def health(conn: psycopg.Connection = Depends(get_conn)) -> dict:
     """Is the API up and can it reach the database?"""
@@ -172,6 +196,13 @@ def health(conn: psycopg.Connection = Depends(get_conn)) -> dict:
 
 @app.get("/jobs", response_model=list[JobOut], tags=["jobs"])
 def list_jobs(
+    q: Annotated[list[Word] | None, Query(max_length=MAX_WORDS, description=(
+        "Career or job: words in the title or in the degree asked for. Repeat it to accept any of them: "
+        "q=contador&q=contabilidad"))] = None,
+    location: Annotated[list[Word] | None, Query(max_length=MAX_WORDS, description=(
+        "City or department. Public-sector jobs usually name only the department: "
+        "location=Huancayo&location=Junin"))] = None,
+    open_only: bool = Query(True, description="Hide jobs whose closing date has passed"),
     min_score: int = Query(0, ge=0, le=100, description="Only jobs with at least this score"),
     modality: Literal["remote", "hybrid", "onsite", "unknown"] | None = Query(None),
     country: str | None = Query(None, max_length=80, pattern=TEXT_PATTERN,
@@ -185,6 +216,7 @@ def list_jobs(
 ) -> list[dict]:
     """Jobs, best score first. Filters can be combined."""
     return fetch_all(conn, LIST_JOBS, {
+        "q": q, "location": location, "open_only": open_only,
         "min_score": min_score, "modality": modality, "country": country, "skill": skill,
         "passed_only": passed_only, "limit": limit, "offset": offset,
     })

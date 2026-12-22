@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 from psycopg import sql
@@ -7,7 +8,8 @@ from psycopg import sql
 from factories import make_job
 from jobradar_db.store import save_jobs
 
-QUERIES = sorted((Path(__file__).resolve().parent.parent / "queries").glob("*.sql"))
+ROOT = Path(__file__).resolve().parent.parent
+QUERIES = sorted((ROOT / "queries").glob("*.sql"))
 
 
 def count(conn, table: str) -> int:
@@ -79,3 +81,15 @@ def test_every_query_runs(conn):
     for q in QUERIES:
         cur = conn.execute(q.read_text(encoding="utf-8"))
         assert cur.fetchall(), f"{q.name} returned no rows"
+
+
+def test_migrations_update_an_old_database_and_can_run_again(conn):
+    """A database created before the columns existed gets them, keeps its jobs, and a second run changes nothing."""
+    save_jobs(conn, [make_job("1")])
+    conn.execute("ALTER TABLE jobs DROP COLUMN study, DROP COLUMN closes_on")
+    for _ in range(2):
+        for file in sorted((ROOT / "db" / "migrations").glob("*.sql")):
+            conn.execute(file.read_text(encoding="utf-8"))
+    save_jobs(conn, [make_job("1", study="Bachiller en Derecho", closes_on=date(2026, 12, 31))])
+    rows = conn.execute("SELECT study, closes_on FROM jobs").fetchall()
+    assert rows == [("Bachiller en Derecho", date(2026, 12, 31))]

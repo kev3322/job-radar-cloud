@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     score                SMALLINT    NOT NULL DEFAULT 0 CHECK (score BETWEEN 0 AND 100),
     passed_filters       BOOLEAN     NOT NULL DEFAULT FALSE,  -- passed the config.yaml filters
     posted_at            TIMESTAMPTZ,
+    study                TEXT        NOT NULL DEFAULT '',     -- degree asked for ("Titulado en Contabilidad")
+    closes_on            DATE,                                -- last day to apply, when the posting says it
     first_seen_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_seen_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );

@@ -18,9 +18,11 @@ if TYPE_CHECKING:  # only for type hints: importing job-radar at runtime is not 
 # (xmax = 0) is TRUE only for a freshly inserted row: it tells new from updated.
 UPSERT_JOB = """
 INSERT INTO jobs (job_key, source, title, company, url, location, countries, modality,
-                  salary_usd_month_min, salary_usd_month_max, score, passed_filters, posted_at)
+                  salary_usd_month_min, salary_usd_month_max, score, passed_filters, posted_at,
+                  study, closes_on)
 VALUES (%(job_key)s, %(source)s, %(title)s, %(company)s, %(url)s, %(location)s, %(countries)s,
-        %(modality)s, %(salary_min)s, %(salary_max)s, %(score)s, %(passed)s, %(posted_at)s)
+        %(modality)s, %(salary_min)s, %(salary_max)s, %(score)s, %(passed)s, %(posted_at)s,
+        %(study)s, %(closes_on)s)
 ON CONFLICT (job_key) DO UPDATE SET
     title                = EXCLUDED.title,
     company              = EXCLUDED.company,
@@ -33,6 +35,8 @@ ON CONFLICT (job_key) DO UPDATE SET
     score                = EXCLUDED.score,
     passed_filters       = EXCLUDED.passed_filters,
     posted_at            = EXCLUDED.posted_at,
+    study                = EXCLUDED.study,
+    closes_on            = EXCLUDED.closes_on,
     last_seen_at         = now()
 RETURNING id, (xmax = 0) AS inserted
 """
@@ -79,6 +83,8 @@ def job_row(job: Job, passed: bool, fx_to_usd: dict[str, float] | None) -> dict:
         "score": max(0, min(100, int(job.score))),
         "passed": passed,
         "posted_at": job.posted_at,
+        "study": job.study or "",
+        "closes_on": job.closes_on,
     }
 
 

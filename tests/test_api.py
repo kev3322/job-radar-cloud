@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
+
+from factories import make_job
+from jobradar_db.store import save_jobs
 
 
 def titles(resp) -> list[str]:
@@ -55,3 +60,47 @@ def test_top_and_missing_skills(client):
     assert top[0] == {"skill": "AWS", "jobs": 2}
     missing = client.get("/skills/missing").json()
     assert missing == [{"skill": "AWS", "jobs": 2}, {"skill": "Kafka", "jobs": 1}]
+
+
+# ---------- Any applicant finds their career, place and deadline ----------
+
+@pytest.fixture
+def peru_client(client, conn):
+    today = conn.execute("SELECT (now() AT TIME ZONE 'America/Lima')::date").fetchone()[0]
+    save_jobs(conn, [
+        make_job("p1", title="CAS 01: ESPECIALISTA II", study="Titulado en Contabilidad", location="Junín, Peru",
+                 closes_on=today, score=45),
+        make_job("p2", title="Enfermera UCI 100% presencial", study="Licenciada en Enfermería",
+                 location="Lima, Peru", score=44),
+        make_job("p3", title="Contador", location="Lima, Peru", closes_on=today - timedelta(days=1), score=43),
+    ])
+    return client
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("q=contabilidad", ["CAS 01: ESPECIALISTA II"]),                      # found by the degree, not the title
+    ("q=ENFERMERIA", ["Enfermera UCI 100% presencial"]),                  # accents and case do not matter
+    ("q=contabilidad&q=enfermera", ["CAS 01: ESPECIALISTA II", "Enfermera UCI 100% presencial"]),  # any of them
+    ("location=Huancayo&location=junin", ["CAS 01: ESPECIALISTA II"]),
+    ("q=enfermera&location=junin", []),
+    ("q=contador", []),                                                   # closed yesterday
+    ("q=contador&open_only=false", ["Contador"]),
+    ("q=100%25", ["Enfermera UCI 100% presencial"]),                      # % is a plain character, not a wildcard
+    ("q=%25%25", []), ("q=__", []),
+])
+def test_search_by_career_place_and_deadline(peru_client, query, expected):
+    assert titles(peru_client.get(f"/jobs?{query}")) == expected
+
+
+def test_job_shows_degree_place_and_deadline(peru_client):
+    job = peru_client.get("/jobs?q=contabilidad").json()[0]
+    assert (job["study"], job["location"]) == ("Titulado en Contabilidad", "Junín, Peru")
+    assert len(job["closes_on"]) == len("2026-12-31")
+
+
+@pytest.mark.parametrize("field", ["q", "location"])
+def test_bad_search_words_are_rejected(client, field):
+    for value in ("a", "x" * 81, "bad\x00word"):
+        assert client.get("/jobs", params={field: value}).status_code == 422
+    assert client.get("/jobs", params={field: ["word"] * 6}).status_code == 422
+    assert client.get("/jobs", params={field: "x' OR '1'='1"}).json() == []

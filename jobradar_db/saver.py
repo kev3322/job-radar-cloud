@@ -35,7 +35,7 @@ BATCH_SIZE = 500             # green code: one transaction per batch instead of 
 ASSIGN_TIMEOUT = 30          # seconds --once waits to join the group before giving up
 KAFKA_CHECK_SECONDS = 20     # how often the heartbeat asks Kafka whether it is there
 KAFKA_CHECK_TIMEOUT = 5
-TEXT_FIELDS = ("job_key", "source", "title", "company", "url", "location")
+TEXT_FIELDS = ("job_key", "source", "title", "company", "url", "location", "study")
 SKILL_FIELDS = ("matched_skills", "missing_skills")
 
 
@@ -105,6 +105,7 @@ def parse(msg: Message) -> dict:
         raise ValueError("passed must be true or false")
     row["passed"] = data["passed"]
     row["posted_at"] = data["posted_at"]  # already a datetime or None (from_message)
+    row["closes_on"] = data["closes_on"]  # already a date or None
 
     for field in SKILL_FIELDS:
         skills = data.get(field)

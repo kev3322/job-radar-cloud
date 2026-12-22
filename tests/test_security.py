@@ -9,8 +9,9 @@ from factories import make_job
 from jobradar_db.store import safe_url, save_jobs
 
 PUBLIC_JOB_FIELDS = {
-    "id", "title", "company", "url", "modality", "countries", "score", "passed_filters",
-    "salary_usd_month_min", "salary_usd_month_max", "first_seen_at", "matched_skills", "missing_skills",
+    "id", "title", "company", "url", "location", "modality", "countries", "study", "closes_on", "score",
+    "passed_filters", "salary_usd_month_min", "salary_usd_month_max", "first_seen_at", "matched_skills",
+    "missing_skills",
 }
 
 

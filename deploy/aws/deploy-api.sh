@@ -3,7 +3,8 @@
 # answers. Used twice:
 #   - by user-data.sh on the first boot;
 #   - by the CD job in GitHub Actions on every push to main, through Session Manager (aws ssm send-command).
-# Runs as root on the instance. The database container and its data are never touched.
+# Runs as root on the instance. The database container is never restarted;
+# only pending changes to its tables are applied (db/migrations).
 set -euo pipefail
 
 APP_DIR=/opt/job-radar-cloud
@@ -14,6 +15,11 @@ echo "Deploying commit $(git -C "$APP_DIR" rev-parse --short HEAD)"
 
 # Build first: if the build fails, the API that is running now keeps running
 docker build -t jobradar-api "$APP_DIR"
+
+# Then update the tables (each file is safe to run again and keeps the data the running API needs)
+for file in "$APP_DIR"/db/migrations/*.sql; do
+  docker exec -i db psql -U jobradar -d jobradar -q -v ON_ERROR_STOP=1 < "$file" > /dev/null
+done
 
 docker rm -f api > /dev/null 2>&1 || true
 docker run -d --name api --network jobradar --restart unless-stopped \
