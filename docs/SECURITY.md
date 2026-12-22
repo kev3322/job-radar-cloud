@@ -33,7 +33,15 @@ uvicorn jobradar_db.api:app --port 8010 --no-server-header
 schemathesis run http://127.0.0.1:8010/openapi.json --max-examples 100 --checks all
 ```
 
-**Dependencies:** `pip-audit` reports no known vulnerabilities, and runs in CI on every push.
+**Filters `q` and `location` (added on 2026-12-21):** sqlmap at `--level=5 --risk=3` found neither injectable. The
+80-character limit rejected most payloads with `422`, so both were tested again on a temporary copy without the
+limit, where the payloads reach PostgreSQL: not injectable either. Schemathesis 4.36 on the new version: **1,057
+cases, 0 issues**. The words are bound parameters compared with `strpos`, so `%` and `_` are not wildcards; at most
+5 words of 80 characters per filter (tested).
+
+**Dependencies:** `pip-audit` runs in CI on every push. Known on 2026-12-21: CVE-2026-137940 in `pillow` 13.0.0
+(moderate, no fixed version published yet). A crafted TIFF can crash a program that divides images with `ImageMath`.
+Not reachable here: `pillow` comes with job-radar's PDF library, and no code of this project opens images.
 **Static analysis:** `ruff` with the bandit security rules (`S`) passes.
 
 ## Web attack classes
@@ -93,7 +101,7 @@ the topic could send anything. Each class was tested (`tests/test_saver.py`) or 
 | **Duplicated messages** | Not vulnerable | Idempotent producer; and an upsert by `job_key` makes a re-read batch change nothing (tested) |
 | **Resource exhaustion** | Bounded | Batches of at most 500 messages; Kafka's default 1 MB message limit; Kafka heap capped at 512 MB |
 | **Topic typos / unexpected topics** | Not possible | Automatic topic creation is off; `kafka-init` creates exactly `jobs.raw` and `jobs.dlq` |
-| **SSRF from the collector** | Not applicable | It only calls the job boards job-radar knows, built from the local, read-only `config.yaml`; no URL comes from a message or a user |
+| **SSRF from the collector** | Not applicable | It only calls the job boards job-radar knows (links found in the Peruvian listing pages are stored only if they belong to the same site, and are never opened), built from the local, read-only `config.yaml`; no URL comes from a message or a user |
 | **Kafka without authentication** | Risk accepted locally (R6) | Plain-text Kafka, reachable only on `127.0.0.1:9094` and inside the Docker network |
 | **Kafka web page without login** | Risk accepted locally (R7) | Off by default (`tools` profile), bound to `127.0.0.1:8080` |
 
