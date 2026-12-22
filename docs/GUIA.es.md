@@ -79,6 +79,10 @@ uvicorn jobradar_db.api:app --port 8010 --no-server-header --reload
 - `--no-server-header`: no revela qué servidor se usa (ver `docs/SECURITY.md`).
 - `--reload`: si el código cambia, se reinicia solo.
 
+En **http://127.0.0.1:8010** está la página de búsqueda para cualquier persona: puesto, departamento y botón Buscar.
+El servidor arma el HTML completo (`jobradar_db/web.py`), sin JavaScript: así abre rápido en cualquier celular y el
+navegador puede prohibir todos los scripts (ver XSS en `docs/SECURITY.md`). Usa la misma consulta SQL que `/jobs`.
+
 En **http://127.0.0.1:8010/docs** está la documentación interactiva que FastAPI genera sola (*Swagger* /
 *OpenAPI*): en cada endpoint, **Try it out** → **Execute** muestra la respuesta, como en Postman.
 

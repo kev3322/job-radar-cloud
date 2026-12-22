@@ -39,6 +39,17 @@ limit, where the payloads reach PostgreSQL: not injectable either. Schemathesis 
 cases, 0 issues**. The words are bound parameters compared with `strpos`, so `%` and `_` are not wildcards; at most
 5 words of 80 characters per filter (tested).
 
+**Search page `/` (added on 2026-12-21):** the first endpoint that returns HTML, so XSS became possible and was
+tested again. Everything from outside (the search and the texts of the jobs) is escaped in one place (`web.e`), links
+are written only when they are `http(s)`, and the page has no scripts: its policy
+(`default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`) makes a browser
+refuse any script even if an escape were missing. Reflected and stored payloads, odd characters and 5,000-character
+texts are regression tests in [`tests/test_web.py`](../tests/test_web.py). sqlmap at `--level=5 --risk=3` on `puesto`,
+`lugar`, `modalidad` and `pagina`, and again on `q` and `location` of `/jobs`, whose SQL changed: none injectable, also on a
+temporary copy without the 80-character limit.
+Schemathesis: 1,293 cases, one report that is not a defect (`location=false` is accepted because in a URL every value
+is text, and "false" is a valid word to search).
+
 **Dependencies:** `pip-audit` runs in CI on every push. Known on 2026-12-21: CVE-2026-137940 in `pillow` 13.0.0
 (moderate, no fixed version published yet). A crafted TIFF can crash a program that divides images with `ImageMath`.
 Not reachable here: `pillow` comes with job-radar's PDF library, no code of this project opens images, and no installed
@@ -56,11 +67,11 @@ no feature it could attack today; it is re-checked whenever such a feature is ad
 |---|---|---|
 | **SQL injection** | Not vulnerable | **sqlmap 1.10 at `--level=5 --risk=3`** on all 4 endpoints: every query parameter (`min_score`, `modality`, `country`, `skill`, `passed_only`, `limit`, `offset`), the `/jobs/{id}` path and the `User-Agent`, `Referer` and `Host` headers: none injectable. Also manual payloads in `tests/test_security.py` (`' OR '1'='1`, `UNION`, stacked queries, `pg_sleep`). Every value is a bound query parameter; the only formatted SQL text is fixed by the code, never by input |
 | **NoSQL injection** | Not applicable | No NoSQL database; all data is in PostgreSQL |
-| **XSS (stored / reflected)** | Not vulnerable | Responses are `application/json` with `nosniff` and `Content-Security-Policy: default-src 'none'`, so a browser never renders them as HTML. Input is not reflected in error messages. Stored XSS through third-party links was a real finding (F4), fixed |
-| **CSRF** | Not applicable | Read-only API (`GET` only, writes return `405`), no cookies or sessions, CORS disabled |
-| **SSRF** | Not applicable | The API never fetches a URL; `save_jobs.py` calls fixed job-board APIs, not URLs chosen by a user |
+| **XSS (stored / reflected)** | Not vulnerable | Search page: escaped output, no scripts and a policy that forbids them (see above). API responses are `application/json` with `nosniff` and `Content-Security-Policy: default-src 'none'`, so a browser never renders them as HTML. Input is not reflected in error messages. Stored XSS through third-party links was a real finding (F4), fixed |
+| **CSRF** | Not applicable | Read-only API (`GET` only, writes return `405`), no cookies or sessions, CORS disabled. The search form only sends `GET` |
+| **SSRF** | Not applicable | The API never fetches a URL (links to other boards are opened by the person's browser); `save_jobs.py` calls fixed job-board APIs, not URLs chosen by a user |
 | **File upload** | Not applicable | No upload endpoint |
-| **Path traversal / LFI** | Not vulnerable | The API reads no files from user input; `/../etc/passwd`, `/.env` and similar paths return `404` (tested) |
+| **Path traversal / LFI** | Not vulnerable | The API reads no files from user input (the stylesheet is loaded once at start, from a fixed name); `/../etc/passwd`, `/.env` and similar paths return `404` (tested) |
 | **Command injection** | Not applicable | No shell or subprocess calls |
 | **Authentication / authorization (BOLA, BFLA, JWT)** | Not applicable yet | No users or private data (see below); write methods return `405` |
 | **Mass assignment** | Not applicable | No endpoint accepts a request body |
@@ -151,7 +162,7 @@ PostgreSQL's BIGINT. Any unhandled error is a reliability and denial-of-service 
 
 ### F3 · Missing security headers · Info · API8 · Fixed
 Responses had no hardening headers. **Fix:** a middleware adds `X-Content-Type-Options: nosniff`,
-`Cache-Control: no-store`, `Referrer-Policy: no-referrer` and, outside `/docs`,
+`Cache-Control: no-store`, `Referrer-Policy: no-referrer` and, outside `/docs` and the search page (own policy),
 `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`. CORS stays disabled.
 **Test:** `test_security_headers`, `test_no_cors_for_other_origins`.
 

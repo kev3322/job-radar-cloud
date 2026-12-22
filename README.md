@@ -29,7 +29,8 @@ The API and its database are also deployed on **AWS** (EC2), built with **Terraf
 
 Requirements: Docker Desktop (and Python 3.10+ to collect jobs or develop).
 
-The whole system with one command, then open http://127.0.0.1:8010/docs:
+The whole system with one command, then open http://127.0.0.1:8010 (search page) or http://127.0.0.1:8010/docs
+(interactive API documentation):
 
 ```bash
 docker compose up -d --build --wait     # PostgreSQL, Kafka (+ its topics), saver and API, all healthy
@@ -130,8 +131,9 @@ and never blocks the rest.
 
 | Endpoint | What it returns |
 |---|---|
+| `GET /` | The [search page](#search-page) (HTML) |
 | `GET /health` | API and database are up |
-| `GET /jobs` | Jobs still open, best score first. Filters: `q` (career or job title, repeatable), `location` (city or department, repeatable), `open_only`, `min_score`, `modality`, `country`, `skill`, `passed_only`; pages with `limit` (max 100) and `offset` |
+| `GET /jobs` | Jobs still open, best score first (with `q`, titles that contain it go before). Filters: `q` (career or job title, repeatable), `location` (city or department, repeatable), `open_only`, `min_score`, `modality`, `country`, `skill`, `passed_only`; pages with `limit` (max 100) and `offset` |
 | `GET /jobs/{id}` | One job with its matched and missing skills (404 if it does not exist) |
 | `GET /skills/top` | Most requested skills |
 | `GET /skills/missing` | Skills the profile lacks most often in the jobs that pass the filters |
@@ -145,6 +147,16 @@ Examples:
 
 `q` looks in the title and in the degree asked for, because a public-sector title is often vague ("Especialista II").
 Accents and case do not matter.
+
+### Search page
+
+`/` is the same search for people who do not read JSON: job or career, department of Peru and work mode, with the
+degree asked for, the last day to apply and a link to the original posting. "Enfermera" also finds "enfermero" and
+"enfermería", and "contador" also finds "contabilidad". Only jobs in Peru are shown.
+
+The server writes the finished HTML ([`web.py`](jobradar_db/web.py)): no JavaScript, no framework, no new dependency.
+A page of 20 jobs is about 16 KB plus 2 KB of styles, works on phones and follows the light or dark theme. For
+Computrabajo and Bumeran, which forbid automated reading, it only shows a link to the same search.
 
 ## Security
 
