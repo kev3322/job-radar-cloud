@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import psycopg
-from confluent_kafka import Consumer, Message, Producer
+from confluent_kafka import Consumer, KafkaException, Message, Producer
 
 from jobradar_db import database_url, kafka_servers
 from jobradar_db.messages import TOPIC, from_message
@@ -33,6 +33,8 @@ DLQ_TOPIC = "jobs.dlq"
 GROUP_ID = "jobradar-saver"  # Kafka remembers per group how far it has read
 BATCH_SIZE = 500             # green code: one transaction per batch instead of one per job
 ASSIGN_TIMEOUT = 30          # seconds --once waits to join the group before giving up
+KAFKA_CHECK_SECONDS = 20     # how often the heartbeat asks Kafka whether it is there
+KAFKA_CHECK_TIMEOUT = 5
 TEXT_FIELDS = ("job_key", "source", "title", "company", "url", "location")
 SKILL_FIELDS = ("matched_skills", "missing_skills")
 
@@ -191,8 +193,39 @@ def write_heartbeat(path: Path) -> None:
     path.write_text(str(time.time()), encoding="ascii")
 
 
+class Heartbeat:
+    """Writes the heartbeat file only while Kafka answers.
+
+    With Kafka down, consume() just returns nothing, exactly like a quiet topic: the loop keeps turning while
+    nothing can be saved. So the loop alone does not prove the saver works; Kafka has to answer too.
+    """
+
+    def __init__(self, path: Path, consumer: Consumer, topic: str):
+        self.path, self.consumer, self.topic = path, consumer, topic
+        self.answers = True
+        self.checked_at: float | None = None
+
+    def __call__(self) -> None:
+        now = time.monotonic()
+        if self.checked_at is None or now - self.checked_at >= KAFKA_CHECK_SECONDS:
+            self.checked_at = now
+            answers = self._kafka_answers()
+            if answers != self.answers:  # log the change, not every check
+                log.warning("Kafka answers again" if answers else "Kafka does not answer: nothing can be saved")
+            self.answers = answers
+        if self.answers:
+            write_heartbeat(self.path)
+
+    def _kafka_answers(self) -> bool:
+        try:
+            self.consumer.list_topics(self.topic, timeout=KAFKA_CHECK_TIMEOUT)
+        except KafkaException:
+            return False
+        return True
+
+
 def heartbeat_is_fresh(path: Path, max_age: float = 60) -> bool:
-    """For the container healthcheck: did the loop run in the last max_age seconds?"""
+    """For the container healthcheck: did the loop run, with Kafka answering, in the last max_age seconds?"""
     try:
         return time.time() - float(path.read_text(encoding="ascii")) < max_age
     except (OSError, ValueError):
@@ -209,7 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--group", default=GROUP_ID, help="consumer group (Kafka remembers its position)")
     ap.add_argument("--once", action="store_true", help="stop when there are no new messages")
     ap.add_argument("--idle-seconds", type=float, default=5, help="with --once: how long 'no new messages' lasts")
-    ap.add_argument("--heartbeat-file", type=Path, help="file touched on every loop (container healthcheck)")
+    ap.add_argument("--heartbeat-file", type=Path,
+                    help="file touched on every loop while Kafka answers (container healthcheck)")
     ap.add_argument("--check-heartbeat", type=Path, metavar="FILE",
                     help="only check that FILE is fresh, exit 0 or 1 (used by the healthcheck)")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -231,7 +265,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Reading {args.topic!r} as group {args.group!r}...", file=sys.stderr)
         res = run(consumer, conn, make_dlq_producer(args.bootstrap_servers), args.topic, args.dlq_topic,
                   once=args.once, idle_seconds=args.idle_seconds, should_stop=lambda: stop["now"],
-                  heartbeat=(lambda: write_heartbeat(args.heartbeat_file)) if args.heartbeat_file else lambda: None)
+                  heartbeat=Heartbeat(args.heartbeat_file, consumer, args.topic) if args.heartbeat_file
+                  else lambda: None)
     print(f"{res.saved} jobs saved, {res.rejected} messages sent to {args.dlq_topic!r}.")
     return 0
 

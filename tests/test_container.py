@@ -141,6 +141,11 @@ def test_services_reach_kafka_by_service_name(service):
     assert SERVICES[service]["environment"]["KAFKA_BOOTSTRAP_SERVERS"] == "kafka:9092"
 
 
+@pytest.mark.parametrize("service", ["db", "kafka", "api", "saver"])
+def test_always_on_services_come_back_by_themselves(service):
+    assert SERVICES[service]["restart"] == "unless-stopped"
+
+
 def test_start_order():
     assert API["depends_on"]["db"]["condition"] == "service_healthy"
     assert SERVICES["saver"]["depends_on"] == {"db": {"condition": "service_healthy"},

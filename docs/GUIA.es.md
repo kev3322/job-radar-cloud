@@ -153,7 +153,10 @@ Conceptos:
 - **Un mensaje es entrada no confiable:** el guardador revisa cada campo antes de guardarlo (tipos, puntaje
   de 0 a 100, sin bytes NUL, enlaces seguros), igual que la API revisa cada petición.
 - **Latido (heartbeat):** el guardador no tiene página web; en cada vuelta escribe la hora en
-  `/tmp/heartbeat`, y el healthcheck de Docker revisa que sea reciente.
+  `/tmp/heartbeat`, y el healthcheck de Docker revisa que sea reciente. Solo la escribe si Kafka responde
+  (lo pregunta cada 20 s): con Kafka apagado, el contenedor pasa a `unhealthy` en unos 100 s.
+- **Reinicio automático (`restart: unless-stopped`):** si un servicio se cae o se reinicia la PC, Docker lo
+  vuelve a encender. Solo queda apagado si se detuvo a mano (`docker compose stop`).
 
 Uso diario:
 ```

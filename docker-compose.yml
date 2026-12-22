@@ -20,6 +20,7 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+    restart: unless-stopped   # comes back by itself when Docker or the computer restarts
 
   api:
     build: .
@@ -73,6 +74,7 @@ services:
       timeout: 10s
       retries: 20
       start_period: 10s
+    restart: unless-stopped   # without it, the saver would wait for a Kafka that never comes back
 
   # Creates the topics once Kafka is up, then exits. Topics are part of the setup, written down here
   # (auto-creation is off), so a new computer or CI gets exactly the same ones.

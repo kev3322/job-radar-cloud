@@ -24,7 +24,8 @@ COPY jobradar_db/__init__.py jobradar_db/messages.py jobradar_db/saver.py jobrad
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 USER app
 
-# The saver has no web page: it writes the time to /tmp/heartbeat on every loop, and this checks it is recent
+# The saver has no web page: it writes the time to /tmp/heartbeat on every loop while Kafka answers, and this
+# checks it is recent
 HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-m", "jobradar_db.saver", "--check-heartbeat", "/tmp/heartbeat"]
 

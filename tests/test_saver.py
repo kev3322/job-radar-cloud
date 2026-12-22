@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 
 import psycopg
 import pytest
-from confluent_kafka import Consumer
+from confluent_kafka import Consumer, KafkaException
 
 from factories import make_job
 from jobradar_db import collector, kafka_servers, saver
@@ -189,6 +189,7 @@ def test_batch_with_the_database_down_is_not_swallowed(conn, monkeypatch):
 class FakeConsumer:
     def __init__(self, batches, assigns=True):
         self.batches, self.events, self.assigns = list(batches), [], assigns
+        self.down = False
 
     def subscribe(self, topics, on_assign):
         self.events.append(("subscribe", topics))
@@ -204,6 +205,11 @@ class FakeConsumer:
 
     def close(self):
         self.events.append("close")
+
+    def list_topics(self, topic, timeout):
+        self.events.append("list_topics")
+        if self.down:
+            raise KafkaException("broker down")
 
 
 def test_run_commits_only_after_each_saved_batch(conn):
@@ -322,6 +328,40 @@ def test_main_writes_the_heartbeat_file(test_db_url, tmp_path, monkeypatch):
     monkeypatch.setattr(saver, "make_dlq_producer", lambda servers: FakeDLQ())
     assert saver.main(["--once", "--heartbeat-file", str(beat)]) == 0
     assert saver.heartbeat_is_fresh(beat)
+
+
+def test_heartbeat_stops_while_kafka_is_down_and_comes_back(tmp_path, monkeypatch, caplog):
+    """Regression: Kafka was off for 5 days while the saver container still said "healthy"."""
+    clock = {"now": 0.0}
+    monkeypatch.setattr(saver.time, "monotonic", lambda: clock["now"])
+    consumer, path = FakeConsumer([]), tmp_path / "beat"
+    beat = saver.Heartbeat(path, consumer, "jobs.raw")
+
+    def beats_after(seconds: float) -> bool:
+        path.unlink(missing_ok=True)
+        clock["now"] += seconds
+        beat()
+        return path.exists()
+
+    assert beats_after(0)
+    assert beats_after(1) and consumer.events.count("list_topics") == 1  # Kafka is not asked on every loop
+    consumer.down = True
+    assert not beats_after(saver.KAFKA_CHECK_SECONDS)
+    assert not beats_after(1)
+    assert not beats_after(saver.KAFKA_CHECK_SECONDS)
+    consumer.down = False
+    assert beats_after(saver.KAFKA_CHECK_SECONDS)
+    assert [r.message for r in caplog.records] == ["Kafka does not answer: nothing can be saved", "Kafka answers again"]
+
+
+def test_heartbeat_notices_a_real_broker_that_is_not_there(tmp_path, monkeypatch):
+    monkeypatch.setattr(saver, "KAFKA_CHECK_TIMEOUT", 1)
+    consumer = saver.make_consumer("127.0.0.1:1", "g")
+    try:
+        saver.Heartbeat(tmp_path / "beat", consumer, "jobs.raw")()
+    finally:
+        consumer.close()
+    assert not (tmp_path / "beat").exists()
 
 
 # ---------- Security: a message is untrusted input ----------

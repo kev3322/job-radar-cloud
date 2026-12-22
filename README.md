@@ -15,7 +15,8 @@ collector ──► Kafka topic jobs.raw ──► saver ──► PostgreSQL �
                              └── messages that break the contract ──► jobs.dlq
 ```
 
-If the saver is down, jobs wait in Kafka and nothing is lost. `save_jobs.py` still does both steps in one
+If the saver is down, jobs wait in Kafka and nothing is lost. If Kafka is down, the saver container turns
+`unhealthy`, and Docker restarts any service that crashes. `save_jobs.py` still does both steps in one
 process, without Kafka.
 
 The API and its database are also deployed on **AWS** (EC2), built with **Terraform** and updated by
