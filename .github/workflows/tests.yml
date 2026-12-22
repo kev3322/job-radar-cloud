@@ -78,7 +78,9 @@ jobs:
         run: python -m pytest -v --cov
 
       - name: Known vulnerabilities in dependencies (pip-audit)
-        run: pip-audit
+        # One exception: pillow 13.0.0 has no fixed version yet, and nothing here uses the affected function
+        # (docs/SECURITY.md, tests/test_security.py). Remove it once a fixed pillow is published.
+        run: pip-audit --ignore-vuln CVE-2026-137940
 
   # Steps 3 and 6: the same `docker compose up` used locally must build, start, work end to end and pass a scan
   container:

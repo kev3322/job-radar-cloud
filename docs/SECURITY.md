@@ -41,7 +41,10 @@ cases, 0 issues**. The words are bound parameters compared with `strpos`, so `%`
 
 **Dependencies:** `pip-audit` runs in CI on every push. Known on 2026-12-21: CVE-2026-137940 in `pillow` 13.0.0
 (moderate, no fixed version published yet). A crafted TIFF can crash a program that divides images with `ImageMath`.
-Not reachable here: `pillow` comes with job-radar's PDF library, and no code of this project opens images.
+Not reachable here: `pillow` comes with job-radar's PDF library, no code of this project opens images, and no installed
+package outside `pillow` mentions `ImageMath`. The API and saver images do not contain `pillow`. CI ignores only this
+number; `test_the_vulnerable_pillow_function_is_not_used` fails if the function starts being used. The exception must
+be removed once a fixed version is published.
 **Static analysis:** `ruff` with the bandit security rules (`S`) passes.
 
 ## Web attack classes

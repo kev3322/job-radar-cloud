@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
+from pathlib import Path
+
 import pytest
 from job_radar.models import Job
 
@@ -134,3 +137,13 @@ def test_html_in_titles_is_returned_as_data_not_markup(client, conn):
     resp = client.get("/jobs?min_score=99")
     assert resp.headers["content-type"] == "application/json"  # a browser will not render it as HTML
     assert resp.json()[0]["title"] == "<img src=x onerror=alert(1)>"
+
+
+# --- Known vulnerability without a fix: CVE-2026-137940 (pillow, ImageMath) ---
+
+def test_the_vulnerable_pillow_function_is_not_used():
+    """pip-audit ignores this CVE in CI only because nothing that handles job data calls ImageMath."""
+    folders = [Path(find_spec(name).origin).parent for name in ("jobradar_db", "job_radar", "fpdf", "pypdf", "jobspy")]
+    files = [f for folder in folders for f in folder.rglob("*.py")]
+    assert len(files) > 100
+    assert [str(f) for f in files if "ImageMath" in f.read_text(encoding="utf-8", errors="ignore")] == []
