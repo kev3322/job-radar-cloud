@@ -1,35 +1,28 @@
 # =============================================================================
-# Your profile: every job is scored against it. Only list what you really know.
-# Easiest way to fill it: `python -m job_radar init` asks a few questions and writes this file
-# and config.yaml for you. The values below are only an example (a junior developer).
+# The profile every job is scored against. This one stands for "any applicant in Peru": many careers at once,
+# so passed_filters in the API means "a job in Peru, or remote from Peru, of one of these careers".
+# To search for one person: leave only their fields, job titles, languages and skills, and empty search_terms in
+# config.yaml. Nothing here is personal data; keep it that way, the repository is public.
 # =============================================================================
 
-# Your career field(s): the skills job-radar looks for in each posting depend on it.
-# tech, health, sales_marketing, customer_service, finance_accounting, admin_hr, education,
-# logistics_operations, hospitality_retail, engineering_construction, design_creative, legal
-fields: [tech]
+# tech, health, psychology, social_services, sales_marketing, customer_service, finance_accounting, admin_hr, education,
+# logistics_operations, hospitality_retail, engineering_construction, industrial, agriculture, science_lab,
+# design_creative, legal
+fields: [health, psychology, social_services, finance_accounting, admin_hr, legal, education, engineering_construction,
+         industrial, tech, sales_marketing, customer_service, logistics_operations, hospitality_retail]
 
-# Languages you speak (CEFR: A1..C2, or native). Jobs requiring more are dropped.
+# CEFR: A1..C2, or native. Jobs requiring more are marked as not passing the filters.
 languages:
-  en: native
-  es: B1
+  es: native
+  en: B1
 
-# The jobs you want, as employers write them. They are also what job-radar searches for
-# (unless config.yaml sets search_terms). With or without a degree: "cashier", "driver", "nurse"…
-target_roles: [backend, qa, tester, api]
+# As employers write them. A posting that asks for the degree of one of these titles matches too.
+target_roles: [enfermera, técnico en enfermería, médico, obstetra, psicólogo, contador, asistente contable, economista,
+               abogado, docente, profesor, administrador, asistente administrativo, secretaria, ingeniero civil,
+               ingeniero industrial, ingeniero ambiental, ingeniero agrónomo, arquitecto, trabajador social, comunicador,
+               desarrollador, analista de sistemas, soporte técnico, ventas, vendedor, asesor comercial,
+               atención al cliente, almacén, almacenero, conductor, chofer, electricista, mecánico, cocinero,
+               practicante]
 
-# Optional: your CV (.md, .txt, .tex, .docx or .pdf), e.g. the cv.md you improved with career-ops.
-# Every job then shows the % of its keywords your CV mentions (ATS), and known technologies you did
-# not list below are picked up.
-# cv_file: cv.md
-
-# level: strong | medium | basic (what you master weighs more)
-# aliases: how it may be written in a posting (optional for common technologies)
-skills:
-  - {name: Python, level: strong}
-  - {name: JavaScript, level: medium}
-  - {name: SQL, level: medium}
-  - {name: REST, level: strong}
-  - {name: Postman, level: strong}
-  - {name: Git, level: medium}
-  - {name: Docker, level: basic}
+# Skills are counted in /skills/top and /skills/missing. Empty = none is assumed.
+skills: []

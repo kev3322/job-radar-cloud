@@ -1,11 +1,12 @@
 # =============================================================================
 # job-radar · configuration
 # Everything is optional: whatever you delete or leave empty does not filter.
-# Works for any country, language, role and currency. Full examples in examples/.
+# These values search the whole of Peru, for many careers at once: on-site jobs in Peru and remote jobs open
+# to people in Peru. To search for one person, edit profile.yaml and empty search_terms.
 # =============================================================================
 
-ui_language: en             # PDF language: en | es | pt
-timezone: local             # local = this computer's clock, or a name like America/Bogota
+ui_language: es             # PDF language: en | es | pt
+timezone: America/Lima
 channels: [pdf]             # each search writes a PDF (the only output)
 pdf_folder: reports         # folder for ofertas-YYYY-MM-DD-HHhMM.pdf (~ allowed)
 notify: true                # desktop notification when a new PDF is ready (false = silent)
@@ -24,21 +25,24 @@ fx_to_usd: {EUR: 1.08, GBP: 1.27, CAD: 0.72, AUD: 0.65, BRL: 0.18, MXN: 0.055, P
 filters:
   modalities: [remote, hybrid, onsite]   # remove the ones you do not want
   include_unknown_modality: true
-  onsite_locations: []        # for on-site/hybrid: cities or countries you can commute to (names or ISO: [Madrid, es])
-  remote_allowed: []          # for remote: keep only jobs open to these places. E.g. [Mexico, LATAM, Worldwide, Anywhere]
+  onsite_locations: [Peru]      # for on-site/hybrid: cities or countries you can commute to (names or ISO: [Madrid, es])
+  remote_allowed: [Peru, LATAM, Latin America, Americas, Worldwide, Anywhere, Global, Remote, Remoto]          # for remote: keep only jobs open to these places. E.g. [Mexico, LATAM, Worldwide, Anywhere]
   min_salary_usd_month: 0     # 0 = no filter
   include_without_salary: true
   respect_languages: true     # drop jobs requiring a language/level you do not have (see languages in your profile)
   max_age_hours: 72
   min_score: 30               # 0-100
   include_title_words: []     # if set, the title must contain at least one
-  exclude_title_words: [senior, sr, lead, principal, staff, manager, head, director]
+  exclude_title_words: []     # e.g. [senior, lead, manager, jefe, gerente]
   exclude_companies: []
 
 # What to search for on every source. Empty = the target_roles of your profile.
 # Write them the way employers write them, in the languages of the jobs you want:
 # e.g. [enfermera, enfermero, técnico en enfermería] or [contador, asistente contable, accountant].
-search_terms: []
+search_terms: [enfermera, técnico en enfermería, médico, psicólogo, contador, asistente contable, abogado,
+               docente, administrador, asistente administrativo, ingeniero civil, ingeniero industrial, arquitecto,
+               trabajador social, desarrollador, analista de sistemas, soporte técnico, ventas, atención al cliente,
+               almacén, conductor, electricista, mecánico, cocinero, practicante]
 
 # -----------------------------------------------------------------------------
 # Sources, queried in parallel. Delete one or set enabled: false to turn it off.
@@ -52,33 +56,39 @@ priorities:
   usd: false                # true: jobs paid in US dollars go up
 
 sources:
-  freehire:                 # freehire.me · millions of jobs from company career pages worldwide
-    countries: []           # names or ISO-2: [Mexico, co, Chile]. Empty = whole world
-    regions: []             # global, north_america, latam, eu, uk, mena, africa, apac, cis
-    work_mode: []           # remote, hybrid, onsite
-    seniority: [intern, junior, middle]
-    posted_within_days: 3
+  # ---- Peru, any career ----
+  empleosperu:              # empleosperu.gob.pe · free job board of the Ministry of Labour
+    limit: 300              # most jobs to open in detail per search (newest first)
+  convocatorias_pe:         # convocatoriasdetrabajo.com · public sector: CAS, 728, 276. It searches the degree asked for
+    departments: []         # e.g. [Junín, Lima]. Empty = the whole country
+    pages: 5                # 20 jobs per page, newest first
+    queries: [enfermería, medicina, obstetricia, psicología, contabilidad, derecho, educación, administración, economía,
+              ingeniería civil, arquitectura, ingeniería industrial, sistemas, trabajo social, comunicación, agronomía,
+              ambiental, secretariado, electricidad, mecánica, chofer, secundaria completa]
+  practicas_pe:             # practicas.pe · internships, companies and public sector
+    departments: []
+    pages: 3
+    queries: [administración, contabilidad, derecho, ingeniería, sistemas, psicología, comunicación, salud]
+  jobspy:                   # Indeed Peru (public pages; use sparingly)
+    enabled: true
+    defaults: {results_wanted: 30, hours_old: 72, location: Peru, country_indeed: peru, site_name: [indeed]}
+    searches:
+      - {search_term: enfermera}
+      - {search_term: contador}
+      - {search_term: asistente administrativo}
+      - {search_term: ventas}
+      - {search_term: ingeniero}
+      - {search_term: docente}
+      - {search_term: técnico}
+      - {search_term: practicante}
+  # ---- Remote jobs open to Peru ----
+  freehire:                 # freehire.me · company career pages
+    countries: [pe]
+    posted_within_days: 7
     limit: 50
-  workable:                 # jobs.workable.com · global Workable search
-    locations: []           # [Colombia, Chile]... empty = no filter
   getonbrd:                 # getonbrd.com · Latin American tech jobs
   himalayas:                # himalayas.app · remote
-    country: null           # e.g. Mexico, Brazil, Argentina: only remote jobs open to that country
-  jobgether:                # jobgether.com · remote
-    locations: []
+    country: Peru
   jobicy:                   # jobicy.com · remote (asks for at most one request per hour)
-    geo: null               # latam, usa, europe, anywhere...
-  remoteok:                 # remoteok.com · remote
-  weworkremotely:           # weworkremotely.com · remote, RSS per category
-    categories: []          # empty = chosen from the fields in your profile
+    geo: latam
   remotive:                 # remotive.com · remote
-  company_boards:           # career pages of specific companies (Greenhouse, Ashby, Lever, Workable): see README
-    lists: [career-ops]     # ~90 tech/AI companies from career-ops (by @santifer); remove it if you are not in tech
-    boards:                 # add your own: provider + the company's name in its board URL
-      - {provider: greenhouse, name: canonical}
-  jobspy:                   # LinkedIn, Indeed, Glassdoor, Google Jobs (public pages; use sparingly)
-    enabled: false
-    defaults: {results_wanted: 20, hours_old: 48}
-    search_defaults: {}     # your city and country for Indeed, e.g. {location: "Bogotá, Colombia", country_indeed: colombia}
-    # searches: one per role by default; or list your own:
-    # - {site_name: [linkedin, indeed], search_term: "enfermera", location: "Córdoba", country_indeed: argentina}
